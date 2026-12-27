@@ -1,0 +1,45 @@
+{
+  "name": "bree",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "voice-agent": "node scripts/voice-agent.mjs"
+  },
+  "dependencies": {
+    "@dynamic-labs-sdk/client": "^1.72.1",
+    "@dynamic-labs-sdk/react-hooks": "^1.72.1",
+    "@dynamic-labs-sdk/sui": "^1.72.1",
+    "@livekit/agents": "^1.12.1",
+    "@mysten/bcs": "^2.1.1",
+    "@mysten/sui": "^2.39.1",
+    "@naviprotocol/lending": "^2.2.3",
+    "@suilend/sdk": "^19.0.1",
+    "@suilend/sui-core": "^2.3.0",
+    "@tanstack/react-query": "^5.108.10",
+    "@vercel/blob": "^3.0.1",
+    "iconoir-react": "^7.12.2",
+    "jose": "^6.3.1",
+    "livekit-client": "^2.26.3",
+    "livekit-server-sdk": "^2.21.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/turbopack": "4.3.3",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.3",
+    "tailwindcss": "4.3.3",
+    "typescript": "^5",
+    "vitest": "^5.1.2"
+  }
+}
