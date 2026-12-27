@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Coins, Download, Plus, Wallet } from "iconoir-react";
+import { Check, Coins, Copy, Download, Plus, Wallet } from "iconoir-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useBree } from "@/components/providers/BreeProvider";
@@ -15,21 +15,44 @@ import { useRequireAuth } from "@/lib/use-require-auth";
 const ADD_FUNDS_PROMPT = "Add ₦100,000 from my bank into Sui USDC";
 const CASHOUT_PROMPT = "Cash out $100 USDC to my Nigerian bank account";
 const ADJUST_CAP_PROMPT = "Adjust my agent spend cap to $300";
+const COPY_CONFIRM_MS = 2000;
+
+/** Short form of the wallet address for the balance card, e.g. 0x454...678. */
+function clipWalletAddress(address: string): string {
+  if (address.length <= 10) return address;
+  return `${address.slice(0, 5)}...${address.slice(-3)}`;
+}
 
 export default function ActivityPage() {
   const { isReady, isAuthenticated } = useRequireAuth();
-  const { state } = useBree();
+  const { state, walletAddress } = useBree();
   const treasury = state.treasury;
 
   const [downloaded, setDownloaded] = useState(false);
   const downloadedTimer = useRef<number | null>(null);
+  const [copiedAddress, setCopiedAddress] = useState(false);
+  const copiedTimer = useRef<number | null>(null);
 
   useEffect(
     () => () => {
       if (downloadedTimer.current !== null) window.clearTimeout(downloadedTimer.current);
+      if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
     },
     [],
   );
+
+  const handleCopyWallet = async () => {
+    if (!walletAddress) return;
+    try {
+      await navigator.clipboard.writeText(walletAddress);
+    } catch {
+      // Clipboard access can be blocked; do not show a false confirmation.
+      return;
+    }
+    setCopiedAddress(true);
+    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopiedAddress(false), COPY_CONFIRM_MS);
+  };
 
   const transactions = useMemo(() => treasury.transactions, [treasury.transactions]);
 
@@ -73,17 +96,58 @@ export default function ActivityPage() {
                 aria-label="Available balance"
                 className="glass-panel flex flex-col gap-gutter-lg rounded-xl p-gutter-lg"
               >
-                <header className="flex items-center gap-gutter-sm">
-                  <Wallet
-                    aria-hidden="true"
-                    width="1em"
-                    height="1em"
-                    strokeWidth={1.7}
-                    className="text-title-md text-on-surface-glass"
-                  />
-                  <span className="font-body text-label-lg text-dark-on-surface-variant">
-                    Available Balance
-                  </span>
+                <header className="flex items-center justify-between gap-gutter-sm">
+                  <div className="flex min-w-0 items-center gap-gutter-sm">
+                    <Wallet
+                      aria-hidden="true"
+                      width="1em"
+                      height="1em"
+                      strokeWidth={1.7}
+                      className="shrink-0 text-title-md text-on-surface-glass"
+                    />
+                    <span className="truncate font-body text-label-lg text-dark-on-surface-variant">
+                      Available Balance
+                    </span>
+                  </div>
+                  {walletAddress ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyWallet()}
+                      aria-label={copiedAddress ? "Wallet address copied" : "Copy wallet address"}
+                      title={walletAddress}
+                      className="inline-flex shrink-0 items-center gap-gutter-xs rounded-full bg-white px-gutter-sm py-gutter-xs text-midnight-deep transition-transform duration-state-change active:scale-95"
+                    >
+                      <span className="font-body text-label-md tabular-nums">
+                        {clipWalletAddress(walletAddress)}
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="relative inline-flex h-[1em] w-[1em] shrink-0 items-center justify-center text-title-md leading-none"
+                      >
+                        <Copy
+                          width="1em"
+                          height="1em"
+                          strokeWidth={2.2}
+                          className={cn(
+                            "absolute transition-all duration-200",
+                            copiedAddress ? "scale-50 -rotate-45 opacity-0" : "scale-100 rotate-0 opacity-100",
+                          )}
+                        />
+                        <Check
+                          width="1em"
+                          height="1em"
+                          strokeWidth={2.2}
+                          className={cn(
+                            "absolute transition-all duration-200",
+                            copiedAddress ? "scale-100 rotate-0 opacity-100" : "scale-50 rotate-45 opacity-0",
+                          )}
+                        />
+                      </span>
+                      <span className="sr-only" aria-live="polite">
+                        {copiedAddress ? "Wallet address copied" : ""}
+                      </span>
+                    </button>
+                  ) : null}
                 </header>
 
                 <div>

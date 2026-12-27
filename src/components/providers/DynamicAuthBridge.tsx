@@ -6,19 +6,16 @@ import {
   detectSocialRedirectUrl,
   type User,
 } from "@dynamic-labs-sdk/client";
-import { createWaasWalletAccounts, getChainsMissingWaasWalletAccounts } from "@dynamic-labs-sdk/client/waas";
 import {
-  useGetWalletAccounts,
   useInitStatus,
   useLogout,
-  useOnEvent,
   useSignInWithSocialRedirect,
   useUser,
 } from "@dynamic-labs-sdk/react-hooks";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { AuthBootError } from "@/components/ui/AuthBootError";
 import { getDynamicClient } from "@/lib/dynamic-client";
-import { AuthContext, type AuthContextValue, type AuthUser, type WalletStatus } from "./AuthContext";
+import { AuthContext, type AuthContextValue, type AuthUser } from "./AuthContext";
 
 function toMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message) return error.message;
@@ -75,9 +72,10 @@ function hasSocialRedirectParams(): boolean {
 }
 
 /**
- * Bridges Dynamic's hooks into Bree's small AuthContext:
- * Google-only redirect sign-in, embedded Sui wallet provisioning after login,
- * and logout. Runs only inside DynamicProvider (dynamic mode).
+ * Bridges Dynamic's hooks into Bree's small AuthContext. Dynamic is used only
+ * for Google sign-in and session management: complete the OAuth redirect, start
+ * sign-in, read the signed-in user and log out. Bree's Sui wallets are derived
+ * on the server from the user id, so no wallet account is requested here.
  */
 export function DynamicAuthBridge({ children }: { children: ReactNode }) {
   const init = useInitStatus();
@@ -85,7 +83,6 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
   const failed = init.data === "failed";
 
   const userQuery = useUser();
-  const accountsQuery = useGetWalletAccounts();
   const { mutateAsync: startSocialRedirect, isPending: isSigningIn } = useSignInWithSocialRedirect();
   const { mutateAsync: logoutAsync } = useLogout();
 
@@ -93,17 +90,11 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
     hasSocialRedirectParams() ? "checking" : "idle",
   );
   const [redirectError, setRedirectError] = useState<string | null>(null);
-  const [walletError, setWalletError] = useState<string | null>(null);
-  const [walletCheckDone, setWalletCheckDone] = useState(false);
-  const provisioning = useRef(false);
 
   const user = ready ? (userQuery.data ?? null) : null;
-  const accounts = accountsQuery.data ?? [];
-  const walletAccount = accounts.find((account) => account.chain.toLowerCase().includes("sui")) ?? accounts[0];
-  const walletAddress = user && walletAccount ? walletAccount.address : null;
   const avatarUser = useMemo(() => toAuthUser(user), [user]);
 
-  // 1. Complete a Google OAuth callback, if this URL is one.
+  // Complete a Google OAuth callback, if this URL is one.
   useEffect(() => {
     if (!ready) return;
     let active = true;
@@ -128,61 +119,6 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
     };
   }, [ready]);
 
-  // 2. Provision the embedded Sui wallet (Dynamic WaaS) once a user exists.
-  const provisionWallet = useCallback(async () => {
-    if (provisioning.current) return;
-    provisioning.current = true;
-    setWalletError(null);
-    try {
-      const missingChains = getChainsMissingWaasWalletAccounts();
-      if (missingChains.length > 0) {
-        await createWaasWalletAccounts({ chains: missingChains });
-      }
-    } catch (error) {
-      setWalletError(toMessage(error, "Dynamic could not provision your embedded Sui wallet."));
-    } finally {
-      provisioning.current = false;
-      setWalletCheckDone(true);
-    }
-  }, []);
-
-  useOnEvent({
-    event: "userChanged",
-    listener: async ({ user: nextUser }) => {
-      if (!nextUser) {
-        setWalletError(null);
-        setWalletCheckDone(false);
-        return;
-      }
-      await provisionWallet();
-    },
-  });
-
-  const userId = user?.id ?? null;
-  // Covers sessions restored on page load, where userChanged fired before the listener existed.
-  // Deferred to a timer callback so wallet state is not set synchronously inside the effect.
-  useEffect(() => {
-    if (!ready || !userId) return;
-    if (walletAccount) return;
-    const timer = window.setTimeout(() => {
-      void provisionWallet();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [ready, userId, walletAccount, provisionWallet]);
-
-  const walletStatus: WalletStatus = !user
-    ? "none"
-    : walletAddress
-      ? "ready"
-      : walletError || walletCheckDone
-        ? "error"
-        : "provisioning";
-
-  const missingWalletMessage =
-    user && !walletAddress && walletCheckDone
-      ? "Signed in with Google, but no embedded Sui wallet was returned. Enable Sui embedded wallets for this Dynamic environment, then sign in again."
-      : null;
-
   const signInWithGoogle = useCallback(async () => {
     setRedirectError(null);
     try {
@@ -197,8 +133,6 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     setRedirectError(null);
-    setWalletError(null);
-    setWalletCheckDone(false);
     try {
       await logoutAsync();
     } catch (error) {
@@ -208,7 +142,6 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
 
   const clearError = useCallback(() => {
     setRedirectError(null);
-    setWalletError(null);
   }, []);
 
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
@@ -217,13 +150,8 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
     if (client.token) {
       headers.Authorization = `Bearer ${client.token}`;
     }
-    if (walletAddress) {
-      headers["x-bree-wallet"] = walletAddress;
-    }
     return headers;
-  }, [walletAddress]);
-
-  const error = redirectError ?? walletError ?? missingWalletMessage ?? null;
+  }, []);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -231,10 +159,8 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
       isReady: ready && (redirectState === "idle" || redirectState === "error"),
       isAuthenticated: Boolean(user),
       user: avatarUser,
-      walletAddress,
-      walletStatus,
       isConnecting: isSigningIn,
-      error,
+      error: redirectError,
       signInWithGoogle,
       signOut,
       clearError,
@@ -245,10 +171,8 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
       redirectState,
       user,
       avatarUser,
-      walletAddress,
-      walletStatus,
       isSigningIn,
-      error,
+      redirectError,
       signInWithGoogle,
       signOut,
       clearError,

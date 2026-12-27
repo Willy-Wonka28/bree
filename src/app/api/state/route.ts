@@ -6,7 +6,9 @@ export async function GET(request: Request) {
   try {
     const user = await authenticateRequest(request);
     const state = await getUserState(user.userId);
-    return NextResponse.json({ state });
+    // The wallet address is derived on the server; the browser never asks
+    // Dynamic for a wallet and never sends one.
+    return NextResponse.json({ state, walletAddress: user.walletAddress || null });
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });

@@ -1,6 +1,5 @@
 import type { DynamicClient } from "@dynamic-labs-sdk/client";
 import { createDynamicClient, initializeClient } from "@dynamic-labs-sdk/client";
-import { addSuiExtension } from "@dynamic-labs-sdk/sui";
 
 /**
  * Browser-only Dynamic bootstrap. Imported lazily from the client providers so
@@ -19,9 +18,9 @@ export function isDynamicConfigured(): boolean {
 let clientPromise: Promise<DynamicClient> | null = null;
 
 /**
- * Creates one Dynamic client, attaches the Sui extension (Wallet Standard plus
- * the Dynamic WaaS embedded wallet), then initializes it. A failed attempt is
- * cleared so the retry button can start fresh.
+ * Creates one Dynamic client for Google sign-in and session management, then
+ * initializes it. No wallet extension is attached: Bree's Sui wallets live on
+ * the server. A failed attempt is cleared so the retry button can start fresh.
  */
 export function getDynamicClient(): Promise<DynamicClient> {
   const environmentId = getDynamicEnvironmentId();
@@ -31,7 +30,6 @@ export function getDynamicClient(): Promise<DynamicClient> {
   if (!clientPromise) {
     clientPromise = (async () => {
       const client = createDynamicClient({ environmentId, autoInitialize: false });
-      addSuiExtension(client);
       await initializeClient(client);
       return client;
     })().catch((error: unknown) => {

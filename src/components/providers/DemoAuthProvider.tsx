@@ -6,7 +6,7 @@ import { AuthContext, type AuthContextValue, type AuthUser } from "./AuthContext
 /**
  * Local demo auth used ONLY when NEXT_PUBLIC_DYNAMIC_ENVIRONMENT_ID is not set.
  * It never talks to Dynamic or Google. The UI labels this mode so it can never
- * be mistaken for real Google sign-in, and no real wallet is created here.
+ * be mistaken for real Google sign-in. Wallet custody stays on the server.
  *
  * The session flag lives in localStorage and is read through
  * useSyncExternalStore: the server snapshot is signed out, so the first client
@@ -21,9 +21,6 @@ export const DEMO_USER: AuthUser = {
   email: "willywinka11@gmail.com",
   initial: "W",
 };
-
-/** Obvious placeholder address (0x + 64 hex chars), not a funded or usable Sui account. */
-export const DEMO_WALLET_ADDRESS = `0x${"0b2e".repeat(16)}`;
 
 function wait(ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -119,7 +116,6 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
     if (!isAuthenticated) return {};
     return {
       "x-bree-demo-user": DEMO_USER.email,
-      "x-bree-wallet": DEMO_WALLET_ADDRESS,
     };
   }, [isAuthenticated]);
 
@@ -129,8 +125,6 @@ export function DemoAuthProvider({ children }: { children: ReactNode }) {
       isReady: hydrated,
       isAuthenticated,
       user: isAuthenticated ? DEMO_USER : null,
-      walletAddress: isAuthenticated ? DEMO_WALLET_ADDRESS : null,
-      walletStatus: isAuthenticated ? "ready" : "none",
       isConnecting,
       error,
       signInWithGoogle,

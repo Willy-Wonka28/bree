@@ -11,16 +11,12 @@ export interface AuthUser {
   initial: string;
 }
 
-export type WalletStatus = "none" | "provisioning" | "ready" | "error";
-
 export interface AuthContextValue {
   /** "dynamic" means real Google login through Dynamic. "demo" is the local sandbox. */
   mode: AuthMode;
   isReady: boolean;
   isAuthenticated: boolean;
   user: AuthUser | null;
-  walletAddress: string | null;
-  walletStatus: WalletStatus;
   isConnecting: boolean;
   error: string | null;
   signInWithGoogle: () => Promise<void>;

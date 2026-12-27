@@ -21,6 +21,8 @@ const MIN_TYPING_MS = 450;
 
 interface BreeContextValue {
   state: AppState;
+  /** Server-derived Sui wallet address for the signed-in user, when custody is configured. */
+  walletAddress: string | null;
   isTyping: boolean;
   /** Latest out-of-band server notice (for example PajCash settlement details). */
   notice: string | null;
@@ -48,6 +50,7 @@ export function BreeProvider({ children }: { children: ReactNode }) {
   );
   const [isTyping, setIsTyping] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [walletAddress, setWalletAddress] = useState<string | null>(null);
 
   const stateRef = useRef(state);
   useEffect(() => {
@@ -66,10 +69,12 @@ export function BreeProvider({ children }: { children: ReactNode }) {
         const headers = await getAuthHeaders();
         const res = await fetch("/api/state", { headers });
         if (!res.ok) return;
-        const data = (await res.json()) as { state?: AppState };
-        if (active && data.state) {
+        const data = (await res.json()) as { state?: AppState; walletAddress?: string | null };
+        if (!active) return;
+        if (data.state) {
           dispatch({ type: "REPLACE", state: data.state });
         }
+        setWalletAddress(typeof data.walletAddress === "string" && data.walletAddress ? data.walletAddress : null);
       } catch {
         // Keep current state if offline
       }
@@ -86,6 +91,7 @@ export function BreeProvider({ children }: { children: ReactNode }) {
       busyRef.current = false;
       setIsTyping(false);
       setNotice(null);
+      setWalletAddress(null);
       dispatch({
         type: "REPLACE",
         state: createInitialState(getBreeMode() === "demo" ? "demo" : "live"),
@@ -187,8 +193,8 @@ export function BreeProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<BreeContextValue>(
-    () => ({ state, isTyping, notice, sendMessage, chooseAction }),
-    [state, isTyping, notice, sendMessage, chooseAction],
+    () => ({ state, walletAddress, isTyping, notice, sendMessage, chooseAction }),
+    [state, walletAddress, isTyping, notice, sendMessage, chooseAction],
   );
 
   return <BreeContext.Provider value={value}>{children}</BreeContext.Provider>;

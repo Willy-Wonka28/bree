@@ -14,7 +14,6 @@
   "dependencies": {
     "@dynamic-labs-sdk/client": "^1.72.1",
     "@dynamic-labs-sdk/react-hooks": "^1.72.1",
-    "@dynamic-labs-sdk/sui": "^1.72.1",
     "@livekit/agents": "^1.12.1",
     "@mysten/bcs": "^2.1.1",
     "@mysten/sui": "^2.39.1",

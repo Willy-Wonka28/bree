@@ -1,6 +1,7 @@
 import "server-only";
 import { createRemoteJWKSet, jwtVerify } from "jose";
 import { getBreeMode, type BreeMode } from "@/lib/mode";
+import { getUserWalletAddress } from "@/server/signer";
 
 export interface AuthenticatedUser {
   userId: string;
@@ -35,7 +36,8 @@ export async function authenticateRequest(request: Request): Promise<Authenticat
     if (!demoUser) {
       throw new AuthError("Sign in to continue.", 401);
     }
-    const walletAddress = request.headers.get("x-bree-wallet")?.trim() || `0x${"0b2e".repeat(16)}`;
+    // Obvious placeholder address (0x + 64 hex chars), not a funded Sui account.
+    const walletAddress = `0x${"0b2e".repeat(16)}`;
     return {
       userId: `demo:${demoUser}`,
       email: demoUser,
@@ -71,17 +73,12 @@ export async function authenticateRequest(request: Request): Promise<Authenticat
       throw new AuthError("Session token belongs to a different Dynamic environment.", 401);
     }
     const email = typeof payload.email === "string" ? payload.email : "user@bree.money";
-    const credentials = Array.isArray(payload.verified_credentials)
-      ? (payload.verified_credentials as Array<{ address?: string; chain?: string }>)
-      : [];
-    const suiCred = credentials.find((c) => typeof c.chain === "string" && c.chain.toLowerCase().includes("sui"));
-    const headerWallet = request.headers.get("x-bree-wallet")?.trim() ?? "";
-    const walletAddress = suiCred?.address || headerWallet;
-    if (!walletAddress) {
-      throw new AuthError("No Sui wallet associated with this session.", 401);
-    }
+    // Dynamic is used only for sign-in and the session. The user's Sui wallet
+    // is derived on the server from the user id, not taken from the token.
+    const userId = `dyn:${sub}`;
+    const walletAddress = getUserWalletAddress(userId) ?? "";
     return {
-      userId: `dyn:${sub}`,
+      userId,
       email,
       walletAddress,
       mode: "live",
