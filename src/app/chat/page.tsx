@@ -7,7 +7,6 @@ import { BankLogo } from "@/components/chat/BankLogo";
 import { QuickReplies } from "@/components/chat/QuickReplies";
 import { VoiceNoteDialog } from "@/components/chat/VoiceNoteDialog";
 import { useBree } from "@/components/providers/BreeProvider";
-import { AppLoading } from "@/components/ui/AppLoading";
 import { TopBar } from "@/components/ui/TopBar";
 import { buildReceiptText, buildStatementCsv, receiptFilename, statementFilename } from "@/lib/csv";
 import { dayKey, formatCompactClock, formatDayDivider, getClockParts } from "@/lib/format";
@@ -264,7 +263,7 @@ export default function ChatPage() {
   const clock = now ? getClockParts(now) : null;
 
   if (!isReady || !isAuthenticated) {
-    return <AppLoading label="Taking you to sign in" />;
+    return null;
   }
 
   return (

@@ -3,7 +3,6 @@
 import { CreditCard, NavArrowLeft } from "iconoir-react";
 import Link from "next/link";
 import { useState } from "react";
-import { AppLoading } from "@/components/ui/AppLoading";
 import { BreeWordmark } from "@/components/ui/BreeWordmark";
 import { useRequireAuth } from "@/lib/use-require-auth";
 
@@ -16,7 +15,7 @@ export default function WalletPage() {
   const [requested, setRequested] = useState(false);
 
   if (!isReady || !isAuthenticated) {
-    return <AppLoading label="Taking you to sign in" />;
+    return null;
   }
 
   return (

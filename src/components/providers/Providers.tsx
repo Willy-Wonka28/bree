@@ -3,7 +3,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import { useState, type ReactNode } from "react";
-import { AppLoading } from "@/components/ui/AppLoading";
 import { getBreeMode } from "@/lib/mode";
 import { BreeProvider } from "./BreeProvider";
 import { DemoAuthProvider } from "./DemoAuthProvider";
@@ -15,7 +14,7 @@ import { DemoAuthProvider } from "./DemoAuthProvider";
  */
 const DynamicAuthRoot = dynamic(() => import("./DynamicAuthRoot").then((mod) => mod.DynamicAuthRoot), {
   ssr: false,
-  loading: () => <AppLoading label="Starting secure Google sign-in" />,
+  loading: () => null,
 });
 
 export function Providers({ children }: { children: ReactNode }) {

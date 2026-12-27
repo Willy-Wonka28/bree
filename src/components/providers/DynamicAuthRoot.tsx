@@ -3,7 +3,6 @@
 import type { DynamicClient } from "@dynamic-labs-sdk/client";
 import { DynamicProvider } from "@dynamic-labs-sdk/react-hooks";
 import { useEffect, useState, type ReactNode } from "react";
-import { AppLoading } from "@/components/ui/AppLoading";
 import { AuthBootError } from "@/components/ui/AuthBootError";
 import { getDynamicClient } from "@/lib/dynamic-client";
 import { DynamicAuthBridge } from "./DynamicAuthBridge";
@@ -50,7 +49,7 @@ export function DynamicAuthRoot({ children }: { children: ReactNode }) {
     return <AuthBootError message={boot.message} onRetry={retry} />;
   }
   if (boot.status === "loading") {
-    return <AppLoading label="Starting secure Google sign-in" />;
+    return null;
   }
   return (
     <DynamicProvider client={boot.client}>

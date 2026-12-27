@@ -4,7 +4,6 @@ import { Check, Coins, Download, Plus, Wallet } from "iconoir-react";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useBree } from "@/components/providers/BreeProvider";
-import { AppLoading } from "@/components/ui/AppLoading";
 import { Icon } from "@/components/ui/Icon";
 import { TopBar } from "@/components/ui/TopBar";
 import { cn } from "@/lib/cn";
@@ -55,7 +54,7 @@ export default function ActivityPage() {
   };
 
   if (!isReady || !isAuthenticated) {
-    return <AppLoading label="Taking you to sign in" />;
+    return null;
   }
 
   const stepUpNote = `+${formatApyPercent(treasury.apyPercent)}`;

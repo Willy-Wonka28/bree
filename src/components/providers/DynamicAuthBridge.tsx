@@ -16,7 +16,6 @@ import {
   useUser,
 } from "@dynamic-labs-sdk/react-hooks";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppLoading } from "@/components/ui/AppLoading";
 import { AuthBootError } from "@/components/ui/AuthBootError";
 import { getDynamicClient } from "@/lib/dynamic-client";
 import { AuthContext, type AuthContextValue, type AuthUser, type WalletStatus } from "./AuthContext";
@@ -65,6 +64,17 @@ function completeRedirectOnce(onCompleting: () => void): Promise<RedirectOutcome
 type RedirectState = "checking" | "completing" | "idle" | "error";
 
 /**
+ * True only when the URL carries the parameters that Dynamic returns after a
+ * Google redirect. Normal page loads skip the async redirect check so the
+ * loading screen does not flash for a moment.
+ */
+function hasSocialRedirectParams(): boolean {
+  if (typeof window === "undefined") return false;
+  const url = new URL(window.location.href);
+  return Boolean(url.searchParams.get("dynamicOauthState") && url.searchParams.get("dynamicOauthCode"));
+}
+
+/**
  * Bridges Dynamic's hooks into Bree's small AuthContext:
  * Google-only redirect sign-in, embedded Sui wallet provisioning after login,
  * and logout. Runs only inside DynamicProvider (dynamic mode).
@@ -79,7 +89,9 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
   const { mutateAsync: startSocialRedirect, isPending: isSigningIn } = useSignInWithSocialRedirect();
   const { mutateAsync: logoutAsync } = useLogout();
 
-  const [redirectState, setRedirectState] = useState<RedirectState>("checking");
+  const [redirectState, setRedirectState] = useState<RedirectState>(() =>
+    hasSocialRedirectParams() ? "checking" : "idle",
+  );
   const [redirectError, setRedirectError] = useState<string | null>(null);
   const [walletError, setWalletError] = useState<string | null>(null);
   const [walletCheckDone, setWalletCheckDone] = useState(false);
@@ -254,15 +266,11 @@ export function DynamicAuthBridge({ children }: { children: ReactNode }) {
   }
 
   if (!ready) {
-    return <AppLoading label="Checking your Google session" />;
+    return null;
   }
 
   if (redirectState === "checking" || redirectState === "completing") {
-    return (
-      <AppLoading
-        label={redirectState === "completing" ? "Finishing Google sign-in" : "Checking your Google session"}
-      />
-    );
+    return null;
   }
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { AppLoading } from "@/components/ui/AppLoading";
 import { Icon } from "@/components/ui/Icon";
 import { useRequireAuth } from "@/lib/use-require-auth";
 
@@ -29,7 +28,7 @@ export default function SettingsPage() {
   };
 
   if (!isReady || signingOut) {
-    return <AppLoading label={signingOut ? "Signing out" : "Checking your Google session"} />;
+    return null;
   }
 
   const backButton = (
@@ -50,7 +49,7 @@ export default function SettingsPage() {
   );
 
   if (!isAuthenticated) {
-    return <AppLoading label="Taking you to sign in" />;
+    return null;
   }
 
   return (
