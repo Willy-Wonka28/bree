@@ -286,6 +286,7 @@ const CAP_ACTION_RE = /\b(adjust|set|change|update|raise|lower|increase|decrease
 const YIELD_RE = /\b(yield|apy|earned|earnings|interest|returns?)\b/i;
 const YIELD_COMPARE_RE = /\b(better|best|compare|comparison|higher|which|vs\.?|versus|right now|current|top)\b/i;
 const BALANCE_RE = /\b(balance|available|net worth|wallet value|how much (do i have|money|is in my wallet|usdc))\b/i;
+const RATE_RE = /\b(rate|exchange rate|fx rate|naira.*per.*dollar|dollar.*per.*naira)\b/i;
 const UPCOMING_RE = /\b(upcoming|subscriptions?|renewals?|renew|bills?|scheduled)\b/i;
 const HELP_RE = /\b(help|what can you do|how do you work|what do you do)\b/i;
 const GREETING_RE = /^(hi|hello|hey|good (morning|afternoon|evening)|yo)\b/i;
@@ -1277,6 +1278,19 @@ export function planAgentReply(
     return {
       messages: [
         `You have ${formatUsd(treasury.balanceUsdCents)} available, about ${formatNgn(usdCentsToNgnKobo(treasury.balanceUsdCents, rate))} at ${formatRate(rate)}/$. ${formatUsd(treasury.suppliedToNaviUsdCents)} is supplied to NAVI at ${formatApyPercent(treasury.apyPercent)} APY, ${formatUsd(treasury.suppliedToSuilendUsdCents)} is supplied to Suilend at ${formatApyPercent(treasury.suilendApyPercent)} APY, and ${formatUsd(idle)} is held as idle USDC.`,
+      ],
+    };
+  }
+
+  if (RATE_RE.test(text)) {
+    if (rate === offRate) {
+      return {
+        messages: [`The current rate is ${formatRate(rate)} per $1 USDC.`],
+      };
+    }
+    return {
+      messages: [
+        `The current rates are ${formatRate(rate)} per $1 USDC for adding funds (on-ramp) and ${formatRate(offRate)} per $1 USDC for sending and cashing out (off-ramp).`,
       ],
     };
   }
