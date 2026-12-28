@@ -5,10 +5,10 @@ import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { BankLogo } from "@/components/chat/BankLogo";
 import { QuickReplies } from "@/components/chat/QuickReplies";
-import { VoiceNoteDialog } from "@/components/chat/VoiceNoteDialog";
+import { VoiceRecorder } from "@/components/chat/VoiceRecorder";
 import { useBree } from "@/components/providers/BreeProvider";
 import { TopBar } from "@/components/ui/TopBar";
-import { buildReceiptText, buildStatementCsv, receiptFilename, statementFilename } from "@/lib/csv";
+import { buildReceiptHtml, buildStatementCsv, receiptFilename, statementFilename } from "@/lib/csv";
 import { dayKey, formatCompactClock, formatDayDivider, getClockParts } from "@/lib/format";
 import { loadingVerbFor } from "@/lib/loading";
 import { formatNgn, formatUsd } from "@/lib/money";
@@ -179,9 +179,9 @@ function DownloadReceiptButton({ tx }: { tx: Transaction }) {
       onClick={() => {
         const now = new Date();
         downloadFile(
-          buildReceiptText(tx, now, getBreeMode()),
+          buildReceiptHtml(tx, now, getBreeMode()),
           receiptFilename(tx, now, getBreeMode()),
-          "text/plain;charset=utf-8",
+          "text/html;charset=utf-8",
         );
       }}
       className="inline-flex items-center gap-gutter-sm rounded-full bg-white px-gutter-md py-gutter-xs font-body text-label-lg text-midnight-deep transition-opacity duration-state-change hover:opacity-90 active:scale-95"
@@ -219,7 +219,8 @@ export default function ChatPage() {
 
   const [draft, setDraft] = useState("");
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
-  const [voiceOpen, setVoiceOpen] = useState(false);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [micRequesting, setMicRequesting] = useState(false);
 
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -265,22 +266,58 @@ export default function ChatPage() {
     element.scrollTo({ top: element.scrollHeight, behavior: "auto" });
   }, [state.messages.length, isTyping, isAuthenticated]);
 
-  const handleVoiceClose = useCallback(() => setVoiceOpen(false), []);
+  const handleVoiceCancel = useCallback(() => setVoiceActive(false), []);
 
-  const handleTypeInstead = useCallback(() => {
-    setVoiceOpen(false);
+  const handleVoiceFinish = useCallback(
+    (text: string, send: boolean) => {
+      setVoiceActive(false);
+      if (send && !isTyping) {
+        setDraft("");
+        setComposerNotice(null);
+        sendMessage(text);
+        return;
+      }
+      setDraft(text);
+      setComposerNotice("Voice note transcribed. Check the text, then press send.");
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    [isTyping, sendMessage],
+  );
+
+  // Ask the browser for the microphone first. The native permission prompt is
+  // the only thing between tapping the mic and recording; once allowed, the
+  // inline recorder takes over. A blocked prompt leaves a short notice.
+  const handleMicClick = useCallback(async () => {
     setComposerNotice(null);
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, []);
-
-  const handleTranscript = useCallback((text: string) => {
-    setDraft(text);
-    setComposerNotice("Voice note transcribed. Check the text, then press send.");
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, []);
+    if (micRequesting) return;
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      setComposerNotice("Voice notes need microphone access. Open Bree over HTTPS or localhost and allow the microphone.");
+      return;
+    }
+    setMicRequesting(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true },
+      });
+      stream.getTracks().forEach((track) => track.stop());
+      setVoiceActive(true);
+    } catch (cause) {
+      const name = cause instanceof DOMException ? cause.name : "";
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        setComposerNotice("Microphone access was blocked. Allow microphone access in your browser, then tap the mic again.");
+      } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+        setComposerNotice("No microphone was found on this device.");
+      } else {
+        setComposerNotice("Could not turn on your microphone. Check your browser settings and try again.");
+      }
+    } finally {
+      setMicRequesting(false);
+    }
+  }, [micRequesting]);
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    if (voiceActive) return;
     const text = draft.trim();
     if (!text || isTyping) return;
     setDraft("");
@@ -389,53 +426,50 @@ export default function ChatPage() {
                 </p>
               ) : null}
 
-              <div className="glass-panel flex items-center gap-1.5 rounded-full py-2 pl-gutter-md pr-2 sm:gap-gutter-sm sm:pl-gutter-lg">
-                <input
-                  ref={inputRef}
-                  id="chat-input"
-                  type="text"
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  placeholder="What's the current ROI on my funds?"
-                  aria-label="Message Bree"
-                  autoComplete="off"
-                  enterKeyHint="send"
-                  className="min-w-0 flex-1 bg-transparent p-0 pr-1 font-body text-body-lg text-on-surface-glass placeholder:text-dark-on-surface-variant"
-                />
-                {draft.trim() ? (
-                  <button
-                    type="submit"
-                    aria-label="Send message"
-                    disabled={isTyping}
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-bree-blue text-white transition-opacity duration-state-change hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <SendDiagonal aria-hidden="true" width="1em" height="1em" strokeWidth={2.2} className="text-title-lg" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => setVoiceOpen(true)}
-                    aria-label="Record a voice note"
-                    aria-haspopup="dialog"
-                    className="inline-flex h-10 w-10 shrink-0 items-center justify-center text-on-surface-glass transition-opacity duration-state-change hover:opacity-80 active:scale-95"
-                  >
-                    <Microphone aria-hidden="true" width="1em" height="1em" strokeWidth={2.2} className="text-headline-md" />
-                  </button>
-                )}
-              </div>
+              {voiceActive ? (
+                <VoiceRecorder onCancel={handleVoiceCancel} onFinish={handleVoiceFinish} />
+              ) : (
+                <div className="glass-panel flex items-center gap-1.5 rounded-full py-2 pl-gutter-md pr-2 sm:gap-gutter-sm sm:pl-gutter-lg">
+                  <input
+                    ref={inputRef}
+                    id="chat-input"
+                    type="text"
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    placeholder="What's the current ROI on my funds?"
+                    aria-label="Message Bree"
+                    autoComplete="off"
+                    enterKeyHint="send"
+                    className="min-w-0 flex-1 bg-transparent p-0 pr-1 font-body text-body-lg text-on-surface-glass placeholder:text-dark-on-surface-variant"
+                  />
+                  {draft.trim() ? (
+                    <button
+                      type="submit"
+                      aria-label="Send message"
+                      disabled={isTyping}
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-bree-blue text-white transition-opacity duration-state-change hover:opacity-90 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <SendDiagonal aria-hidden="true" width="1em" height="1em" strokeWidth={2.2} className="text-title-lg" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleMicClick()}
+                      disabled={micRequesting}
+                      aria-label="Record a voice note"
+                      className="inline-flex h-10 w-10 shrink-0 items-center justify-center text-on-surface-glass transition-opacity duration-state-change hover:opacity-80 active:scale-95 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Microphone aria-hidden="true" width="1em" height="1em" strokeWidth={2.2} className="text-headline-md" />
+                    </button>
+                  )}
+                </div>
+              )}
             </form>
           </section>
 
           <div className="hidden lg:col-span-3 lg:block" />
         </div>
       </main>
-
-      <VoiceNoteDialog
-        open={voiceOpen}
-        onClose={handleVoiceClose}
-        onTypeInstead={handleTypeInstead}
-        onTranscript={handleTranscript}
-      />
     </div>
   );
 }

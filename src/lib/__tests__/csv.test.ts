@@ -1,5 +1,5 @@
 ﻿import { describe, expect, it } from "vitest";
-import { buildReceiptText, buildStatementCsv, receiptFilename, statementFilename } from "../csv";
+import { buildReceiptHtml, buildStatementCsv, receiptFilename, statementFilename } from "../csv";
 import { INITIAL_TREASURY } from "../fixtures";
 import type { Transaction, TreasuryState } from "../types";
 
@@ -129,20 +129,49 @@ describe("live statement and receipts", () => {
       accountName: "CHINEDU OKAFOR",
       status: "completed",
     };
-    expect(receiptFilename(tx, GENERATED_AT)).toBe("bree-demo-receipt-tx-a3-2026-12-26.txt");
-    expect(receiptFilename(tx, GENERATED_AT, "live")).toBe("bree-receipt-tx-a3-2026-12-26.txt");
+    expect(receiptFilename(tx, GENERATED_AT)).toBe("bree-demo-receipt-tx-a3-2026-12-26.html");
+    expect(receiptFilename(tx, GENERATED_AT, "live")).toBe("bree-receipt-tx-a3-2026-12-26.html");
 
-    const demoText = buildReceiptText(tx, GENERATED_AT, "demo");
-    expect(demoText).toContain("BREE DEMO RECEIPT");
-    expect(demoText).toContain("Reference: BREE-TRF-A3");
-    expect(demoText).toContain("Recipient: CHINEDU OKAFOR");
-    expect(demoText).toContain("Bank: Moniepoint MFB");
-    expect(demoText).toContain("Account number: 0123456789");
-    expect(demoText).toContain("Notice: Simulated preview receipt. No real funds moved.");
+    const demoHtml = buildReceiptHtml(tx, GENERATED_AT, "demo");
+    expect(demoHtml.startsWith("<!doctype html>")).toBe(true);
+    expect(demoHtml).toContain('<span class="brand-name">Bree</span>');
+    expect(demoHtml).toContain("Receipt from Bree");
+    expect(demoHtml).toContain('<p class="amount">₦8,000</p>');
+    expect(demoHtml).toContain("Paid December 26, 2026");
+    expect(demoHtml).toContain("Receipt #BREE-TRF-A3");
+    expect(demoHtml).toContain("Total");
+    expect(demoHtml).toContain("Amount paid");
+    expect(demoHtml).toContain("CHINEDU OKAFOR");
+    expect(demoHtml).toContain("Moniepoint MFB &middot; 0123456789");
+    expect(demoHtml).toContain("Demo receipt. Simulated preview only, no real funds moved.");
+    expect(demoHtml).toContain("Processed by");
+    expect(demoHtml).toContain('aria-label="PajCash"');
+    expect(demoHtml).not.toContain(">PajCash<");
 
-    const liveText = buildReceiptText(tx, GENERATED_AT, "live");
-    expect(liveText).toContain("BREE RECEIPT");
-    expect(liveText).not.toContain("DEMO");
-    expect(liveText).toContain("Notice: Keep this receipt for your records.");
+    const liveHtml = buildReceiptHtml(tx, GENERATED_AT, "live");
+    expect(liveHtml).toContain("<title>Bree receipt BREE-TRF-A3</title>");
+    expect(liveHtml).not.toContain("Demo receipt");
+    expect(liveHtml).toContain("Keep this receipt for your records.");
+    expect(liveHtml).toContain("Processed by");
+    expect(liveHtml).toContain('aria-label="PajCash"');
+  });
+
+  it("escapes transaction details in the HTML receipt", () => {
+    const tricky: Transaction = {
+      id: "tx-quote",
+      title: 'Bank "Main", <script>alert(1)</script>',
+      whenLabel: "Today & now",
+      amountLabel: "-$1.00",
+      direction: "out",
+      icon: "account_balance",
+      tone: "blue",
+      kind: "transfer",
+      reference: "REF<1>",
+    };
+    const html = buildReceiptHtml(tricky, GENERATED_AT, "live");
+    expect(html).toContain("Bank &quot;Main&quot;, &lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(html).toContain("REF&lt;1&gt;");
+    expect(html).not.toContain("<script>alert(1)</script>");
+    expect(html).toContain('<p class="amount">$1.00</p>');
   });
 });
