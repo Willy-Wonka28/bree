@@ -1,6 +1,6 @@
 ﻿import { describe, expect, it } from "vitest";
 import { buildReceiptHtml, buildStatementCsv, receiptFilename, statementFilename } from "../csv";
-import { INITIAL_TREASURY } from "../fixtures";
+import { createInitialState, INITIAL_TREASURY } from "../fixtures";
 import type { Transaction, TreasuryState } from "../types";
 
 // 00:30 on Dec 26 in Lagos (UTC+1), still Dec 25 in UTC.
@@ -104,13 +104,27 @@ describe("demo statement CSV", () => {
 });
 
 describe("live statement and receipts", () => {
-  it("labels live statements without demo wording", () => {
-    const csv = buildStatementCsv(INITIAL_TREASURY, GENERATED_AT, "live");
+  it("labels live statements without demo wording and uses the live off-ramp rate", () => {
+    const csv = buildStatementCsv(INITIAL_TREASURY, GENERATED_AT, "live", 1650);
     expect(csv).toContain('"Bree account statement"');
     expect(csv).not.toContain("Simulated preview data");
-    expect(csv).toContain('"FX rate","1 USD = 1,600 NGN (reference rate)"');
-    expect(csv).toContain('"Available balance (NGN at reference rate)","₦4,992,800"');
+    expect(csv).toContain('"FX rate","1 USD = 1,650 NGN (PajCash off-ramp rate)"');
+    expect(csv).toContain('"Available balance (NGN at off-ramp rate)","₦5,148,825"');
+    expect(csv).not.toContain("1,600");
     expect(csv).toContain('"Status"');
+  });
+
+  it("omits demo preview sections and empty yield rows from a live zero state", () => {
+    const liveTreasury = createInitialState("live").treasury;
+    const csv = buildStatementCsv(liveTreasury, GENERATED_AT, "live", null);
+    expect(csv).toContain('"Bree account statement"');
+    expect(csv).toContain('"FX rate","Unavailable"');
+    expect(csv).toContain('"Available balance (USD)","$0.00"');
+    expect(csv).toContain('"Available balance (NGN at off-ramp rate)","Unavailable"');
+    expect(csv).not.toContain("Upcoming payments");
+    expect(csv).not.toContain("yield APY");
+    expect(csv).not.toContain("1,600");
+    expect(csv).not.toContain("preview");
   });
 
   it("builds mode-aware receipt filenames and content with account details", () => {

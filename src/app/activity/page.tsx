@@ -67,7 +67,12 @@ export default function ActivityPage() {
   const handleDownload = () => {
     const generatedAt = new Date();
     const mode = getBreeMode();
-    const csv = buildStatementCsv(treasury, generatedAt, mode);
+    const csv = buildStatementCsv(
+      treasury,
+      generatedAt,
+      mode,
+      mode === "demo" ? NGN_PER_USD : offRampRate,
+    );
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -88,10 +93,22 @@ export default function ActivityPage() {
     return null;
   }
 
-  const stepUpNote = `+${formatApyPercent(treasury.apyPercent)}`;
+  const suppliedToYieldUsdCents =
+    treasury.suppliedToNaviUsdCents + treasury.suppliedToSuilendUsdCents;
+  const blendedYieldApy =
+    suppliedToYieldUsdCents > 0
+      ? (treasury.suppliedToNaviUsdCents * treasury.apyPercent +
+          treasury.suppliedToSuilendUsdCents * treasury.suilendApyPercent) /
+        suppliedToYieldUsdCents
+      : 0;
+  // Only show an APY chip when some of the balance is actually supplied to yield.
+  const stepUpNote = suppliedToYieldUsdCents > 0 && blendedYieldApy > 0
+    ? `+${formatApyPercent(blendedYieldApy)}`
+    : null;
   const capHasCents = treasury.spendCapUsdCents % 100 !== 0;
-  // Demo mode keeps the fixed preview rate; live mode uses PajCash's off-ramp rate.
-  const ngnRate = getBreeMode() === "demo" ? NGN_PER_USD : offRampRate ?? NGN_PER_USD;
+  // Demo mode keeps the fixed preview rate; live mode uses PajCash's off-ramp
+  // rate and never silently falls back to the demo 1,600 rate.
+  const ngnRate = getBreeMode() === "demo" ? NGN_PER_USD : offRampRate;
 
   return (
     <div className="relative z-10 flex h-dvh flex-col overflow-hidden">
@@ -166,7 +183,9 @@ export default function ActivityPage() {
                   </h1>
                   <div className="mt-gutter-sm inline-flex items-center rounded-full glass-subpanel px-gutter-md py-gutter-xs">
                     <span className="font-body text-label-md tabular-nums text-dark-on-surface-variant">
-                      {formatNgn(usdCentsToNgnKobo(treasury.balanceUsdCents, ngnRate))}
+                      {ngnRate
+                        ? formatNgn(usdCentsToNgnKobo(treasury.balanceUsdCents, ngnRate))
+                        : "Rate unavailable"}
                     </span>
                   </div>
                 </div>
@@ -210,9 +229,11 @@ export default function ActivityPage() {
                     <span className="font-body text-label-lg text-dark-on-surface-variant">
                       Total Yield Earned
                     </span>
-                    <span className="inline-flex items-center gap-gutter-xs rounded-full bg-money-up/15 px-gutter-sm py-gutter-xs font-body text-label-sm tabular-nums text-money-up">
-                      {stepUpNote}
-                    </span>
+                    {stepUpNote ? (
+                      <span className="inline-flex items-center gap-gutter-xs rounded-full bg-money-up/15 px-gutter-sm py-gutter-xs font-body text-label-sm tabular-nums text-money-up">
+                        {stepUpNote}
+                      </span>
+                    ) : null}
                   </div>
                   <p className="font-headline text-headline-lg tabular-nums text-on-surface-glass">
                     {formatUsd(treasury.yieldEarnedUsdCents, { signed: true })}

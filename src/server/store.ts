@@ -269,7 +269,9 @@ export async function readUserState(userId: string): Promise<LoadedState> {
 }
 
 export async function getUserState(userId: string): Promise<AppState> {
-  return (await readUserState(userId)).state;
+  // readUserState can create or migrate the stored state, so reads that may
+  // write must run under the same per-user lock as every other mutation.
+  return withUserLock(userId, async () => (await readUserState(userId)).state);
 }
 
 /**
@@ -309,9 +311,18 @@ const inProcessLocks = new Map<string, Promise<unknown>>();
 async function withInProcessLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const previous = inProcessLocks.get(key) ?? Promise.resolve();
   const run = previous.catch(() => undefined).then(fn);
-  const guard = run.finally(() => {
-    if (inProcessLocks.get(key) === guard) inProcessLocks.delete(key);
-  });
+  // The guard only tracks when the queue entry is done. It must never reject:
+  // an unhandled rejection here crashes the Node process (and every other
+  // in-flight request on that instance). The caller still receives `run`'s
+  // rejection and handles it normally.
+  const guard = run
+    .then(
+      () => undefined,
+      () => undefined,
+    )
+    .finally(() => {
+      if (inProcessLocks.get(key) === guard) inProcessLocks.delete(key);
+    });
   inProcessLocks.set(key, guard);
   return run;
 }
@@ -348,7 +359,13 @@ async function withBlobLease<T>(userHash: string, fn: () => Promise<T>): Promise
     const current = await getBlobText(lockPath);
     if (!current) {
       try {
-        const created = await put(lockPath, lockBody(owner), putJsonOptions());
+        // Explicitly non-overwriting: acquiring the lock must be an atomic
+        // create-if-absent, never a silent takeover of a live lease.
+        const created = await put(
+          lockPath,
+          lockBody(owner),
+          putJsonOptions({ allowOverwrite: false }),
+        );
         etag = created.etag;
         break;
       } catch (error) {

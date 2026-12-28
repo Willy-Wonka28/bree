@@ -5,6 +5,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 
 const MIN_SPLASH_MS = 900;
 const FADE_MS = 450;
+const SPLASH_ATTR = "pwaSplash";
 
 function isInstalledPwa(): boolean {
   const fullscreen = window.matchMedia("(display-mode: fullscreen)").matches;
@@ -28,6 +29,19 @@ function getPwaDisplayServerSnapshot(): boolean {
 export function PwaSplash() {
   const isPwa = useSyncExternalStore(subscribePwaDisplay, isInstalledPwa, getPwaDisplayServerSnapshot);
   const [phase, setPhase] = useState<"visible" | "leaving" | "gone">("visible");
+
+  // Keep the single global AuroraBackground visible behind the transparent
+  // splash while hiding the app shell underneath, so no second WebGPU canvas
+  // is created just for the splash.
+  useEffect(() => {
+    const root = document.documentElement;
+    const showSplash = isPwa && phase === "visible";
+    if (showSplash) root.dataset[SPLASH_ATTR] = "true";
+    else delete root.dataset[SPLASH_ATTR];
+    return () => {
+      delete root.dataset[SPLASH_ATTR];
+    };
+  }, [isPwa, phase]);
 
   useEffect(() => {
     if (!isPwa) return;
@@ -75,24 +89,22 @@ export function PwaSplash() {
       role="status"
       aria-label="Loading Bree"
       aria-hidden={hidden}
-      className={`fixed inset-0 z-[100] flex items-center justify-center overflow-hidden transition-opacity ease-out ${
+      className={`pwa-splash fixed inset-0 z-[100] overflow-hidden transition-opacity ease-out ${
         hidden ? "pointer-events-none opacity-0" : "opacity-100"
       }`}
-      style={{
-        transitionDuration: `${FADE_MS}ms`,
-        background:
-          "linear-gradient(180deg, #000000 0%, #02030C 14%, #04051A 28%, #060F3D 44%, #0A246E 60%, #103FA8 75%, #1B50C8 88%, #2563EB 100%)",
-      }}
+      style={{ transitionDuration: `${FADE_MS}ms` }}
     >
       <span className="sr-only">Loading Bree</span>
-      <Image
-        src="/icons/icon-512.png"
-        alt=""
-        width={132}
-        height={132}
-        priority
-        className="h-[132px] w-[132px] rounded-[30px] shadow-2xl shadow-black/50 ring-1 ring-white/10"
-      />
+      <div className="absolute inset-0 flex items-center justify-center">
+        <Image
+          src="/icons/icon-512.png"
+          alt=""
+          width={132}
+          height={132}
+          priority
+          className="h-[132px] w-[132px] rounded-[30px] shadow-2xl shadow-black/50 ring-1 ring-white/10"
+        />
+      </div>
     </div>
   );
 }

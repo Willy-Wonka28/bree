@@ -27,8 +27,19 @@ export function buildStatementCsv(
   treasury: TreasuryState,
   generatedAt: Date,
   mode: StatementMode = "demo",
+  liveNgnPerUsd: number | null = null,
 ): string {
   const demo = mode === "demo";
+  const liveRate =
+    !demo && typeof liveNgnPerUsd === "number" && Number.isFinite(liveNgnPerUsd) && liveNgnPerUsd > 0
+      ? liveNgnPerUsd
+      : null;
+  const statementRate = demo ? NGN_PER_USD : liveRate;
+  const rateLabel = demo
+    ? `1 USD = ${NGN_PER_USD.toLocaleString("en-US")} NGN (fixed preview rate)`
+    : liveRate
+      ? `1 USD = ${liveRate.toLocaleString("en-US")} NGN (PajCash off-ramp rate)`
+      : "Unavailable";
   const rows: Array<Array<string | number>> = [
     [demo ? "Bree demo statement" : "Bree account statement"],
     [
@@ -38,21 +49,28 @@ export function buildStatementCsv(
         : "Transactions are recorded from your Bree activity. Bank settlement status is shown per transaction.",
     ],
     ["Generated at", generatedAt.toISOString()],
-    [
-      demo ? "Demo FX rate" : "FX rate",
-      demo
-        ? `1 USD = ${NGN_PER_USD.toLocaleString("en-US")} NGN (fixed preview rate)`
-        : `1 USD = ${NGN_PER_USD.toLocaleString("en-US")} NGN (reference rate)`,
-    ],
+    [demo ? "Demo FX rate" : "FX rate", rateLabel],
     ["Available balance (USD)", formatUsd(treasury.balanceUsdCents)],
     [
-      demo ? "Available balance (NGN at demo rate)" : "Available balance (NGN at reference rate)",
-      formatNgn(usdCentsToNgnKobo(treasury.balanceUsdCents)),
+      demo ? "Available balance (NGN at demo rate)" : "Available balance (NGN at off-ramp rate)",
+      statementRate
+        ? formatNgn(usdCentsToNgnKobo(treasury.balanceUsdCents, statementRate))
+        : "Unavailable",
     ],
-    ["Supplied to NAVI (USD)", formatUsd(treasury.suppliedToNaviUsdCents)],
-    ["NAVI USDC yield APY", formatApyPercent(treasury.apyPercent)],
-    ["Suilend USDC yield APY", formatApyPercent(treasury.suilendApyPercent)],
-    ["Supplied to Suilend (USD)", formatUsd(treasury.suppliedToSuilendUsdCents)],
+  ];
+
+  // Demo keeps the full preview breakdown. Live statements only include yield
+  // rows for protocols that actually hold a position, so an empty wallet does
+  // not look like it is earning anything.
+  if (demo || treasury.suppliedToNaviUsdCents > 0) {
+    rows.push(["Supplied to NAVI (USD)", formatUsd(treasury.suppliedToNaviUsdCents)]);
+    rows.push(["NAVI USDC yield APY", formatApyPercent(treasury.apyPercent)]);
+  }
+  if (demo || treasury.suppliedToSuilendUsdCents > 0) {
+    rows.push(["Suilend USDC yield APY", formatApyPercent(treasury.suilendApyPercent)]);
+    rows.push(["Supplied to Suilend (USD)", formatUsd(treasury.suppliedToSuilendUsdCents)]);
+  }
+  rows.push(
     ["Lifetime yield earned (USD)", formatUsd(treasury.yieldEarnedUsdCents)],
     ["Agent spend this month (USD)", formatUsd(treasury.spentUsdCents)],
     ["Agent monthly spend cap (USD)", formatUsd(treasury.spendCapUsdCents)],
@@ -69,11 +87,18 @@ export function buildStatementCsv(
       tx.reference ?? tx.id,
       accountSummary(tx),
     ]),
-    [],
-    ["Upcoming payments (preview only, not paid automatically)"],
-    ["Title", "Detail", "Amount", "Due"],
-    ...treasury.upcomingPayments.map((bill) => [bill.title, bill.subtitle, bill.amountLabel, bill.dueLabel]),
-  ];
+  );
+
+  // Upcoming payments are demo preview data. In live mode omit the section
+  // entirely unless there is real data to show.
+  if (demo || treasury.upcomingPayments.length > 0) {
+    rows.push(
+      [],
+      ["Upcoming payments (preview only, not paid automatically)"],
+      ["Title", "Detail", "Amount", "Due"],
+      ...treasury.upcomingPayments.map((bill) => [bill.title, bill.subtitle, bill.amountLabel, bill.dueLabel]),
+    );
+  }
 
   const body = rows.map((row) => row.map(csvField).join(",")).join("\r\n");
   return `\uFEFF${body}\r\n`;

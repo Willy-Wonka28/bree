@@ -205,6 +205,13 @@
   button:disabled {
     cursor: not-allowed;
   }
+
+  /* The PWA splash is transparent so the shared AuroraBackground shows
+     through unchanged. Hide the app shell underneath while it is visible. */
+  html[data-pwa-splash="true"] #app-shell {
+    visibility: hidden;
+    pointer-events: none;
+  }
 }
 
 /* ---------------------------------------------------------------------------

@@ -52,7 +52,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="h-dvh overflow-hidden bg-abyss-void font-body text-on-surface-glass">
         <AuroraBackground />
-        <Providers>{children}</Providers>
+        <div id="app-shell">
+          <Providers>{children}</Providers>
+        </div>
         <PwaSplash />
       </body>
     </html>

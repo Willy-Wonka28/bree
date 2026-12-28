@@ -31,6 +31,7 @@ import {
   readUserState,
   rememberRailReferences,
   saveUserState,
+  StateConflictError,
   withUserLock,
   type StateVersion,
 } from "@/server/store";
@@ -85,185 +86,219 @@ export async function POST(request: Request) {
     const user = await authenticateRequest(request);
     const body = (await request.json().catch(() => ({}))) as ChatBody;
 
-    return await withUserLock(user.userId, async () => {
-      const now = new Date().toISOString();
-      const mode = getBreeMode();
-      const snapshot = await readUserState(user.userId);
-      let state = snapshot.state;
-      const stateVersion: StateVersion = snapshot.version;
-      let rates: { onRamp: number; offRamp: number };
-      try {
-        rates = await getPajRates();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "PajCash rate lookup failed.";
-        return NextResponse.json({ error: message }, { status: 503 });
-      }
-      const rateNgnPerUsd = rates.onRamp;
-      const offRampRateNgnPerUsd = rates.offRamp;
+    // True once this attempt has touched an external money rail. A state
+    // conflict after that point must not be retried automatically because the
+    // rail order may already exist.
+    let sideEffectStarted = false;
 
-      // Refresh live yield rates before answering so comparisons and yield
-      // previews always use current numbers. If the source is down we leave
-      // the last known figures (or zeros, which Bree reports honestly).
-      try {
-        const apys = await getYieldApys();
-        state = {
-          ...state,
-          treasury: {
-            ...state.treasury,
-            apyPercent: apys.navi,
-            suilendApyPercent: apys.suilend,
-            yieldFetchedAt: now,
-          },
-        };
-      } catch {
-        // Keep existing values; the planner checks for zero and says so.
-      }
-
-      let reply: AgentReply | null = null;
-      let userText = "";
-
-      if (body.actionId && body.choice) {
-        const resolution = continuePending(state, body.actionId, body.choice);
-        if (!resolution) {
-          await saveUserState(user.userId, state, stateVersion);
-          return NextResponse.json({ state } satisfies ChatResponse);
+    const attemptRequest = () =>
+      withUserLock(user.userId, async () => {
+        sideEffectStarted = false;
+        const now = new Date().toISOString();
+        const mode = getBreeMode();
+        const snapshot = await readUserState(user.userId);
+        let state = snapshot.state;
+        const stateVersion: StateVersion = snapshot.version;
+        let rates: { onRamp: number; offRamp: number };
+        try {
+          rates = await getPajRates();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "PajCash rate lookup failed.";
+          return NextResponse.json({ error: message }, { status: 503 });
         }
-        userText = resolution.userText;
-        reply = resolution.reply;
-      } else {
-        const text = typeof body.text === "string" ? body.text.trim() : "";
-        if (!text) {
-          await saveUserState(user.userId, state, stateVersion);
-          return NextResponse.json({ state } satisfies ChatResponse);
-        }
-        const accountContext = await accountContextFor(text, state.pendingAction);
-        const agentContext = { rateNgnPerUsd, offRampRateNgnPerUsd, ...accountContext };
-        reply = planAgentReply(state, text, now, agentContext);
+        const rateNgnPerUsd = rates.onRamp;
+        const offRampRateNgnPerUsd = rates.offRamp;
 
-        // When the deterministic planner only has a canned fallback or
-        // small-talk line, let the conversational model either phrase a
-        // natural reply or normalise free-form text into a command. Commands
-        // always go back through the planner, which still owns every policy
-        // check. If the model is unavailable or fails, the deterministic reply
-        // stands.
-        if (reply.needsModel && hasConversationalModel()) {
-          const decision = await converseWithBree({
-            text,
-            state,
-            rateNgnPerUsd,
-            draftReply: reply.messages.join(" "),
-          });
-          if (decision?.command) {
-            const commandContext = await accountContextFor(decision.command, state.pendingAction);
-            const retry = planAgentReply(state, decision.command, now, {
+        // Refresh live yield rates before answering so comparisons and yield
+        // previews always use current numbers. If the source is down we leave
+        // the last known figures (or zeros, which Bree reports honestly).
+        try {
+          const apys = await getYieldApys();
+          state = {
+            ...state,
+            treasury: {
+              ...state.treasury,
+              apyPercent: apys.navi,
+              suilendApyPercent: apys.suilend,
+              yieldFetchedAt: now,
+            },
+          };
+        } catch {
+          // Keep existing values; the planner checks for zero and says so.
+        }
+
+        let reply: AgentReply | null = null;
+        let userText = "";
+
+        if (body.actionId && body.choice) {
+          const resolution = continuePending(state, body.actionId, body.choice);
+          if (!resolution) {
+            await saveUserState(user.userId, state, stateVersion);
+            return NextResponse.json({ state } satisfies ChatResponse);
+          }
+          userText = resolution.userText;
+          reply = resolution.reply;
+        } else {
+          const text = typeof body.text === "string" ? body.text.trim() : "";
+          if (!text) {
+            await saveUserState(user.userId, state, stateVersion);
+            return NextResponse.json({ state } satisfies ChatResponse);
+          }
+          const accountContext = await accountContextFor(text, state.pendingAction);
+          const agentContext = { rateNgnPerUsd, offRampRateNgnPerUsd, ...accountContext };
+          reply = planAgentReply(state, text, now, agentContext);
+
+          // When the deterministic planner only has a canned fallback or
+          // small-talk line, let the conversational model either phrase a
+          // natural reply or normalise free-form text into a command. Commands
+          // always go back through the planner, which still owns every policy
+          // check. If the model is unavailable or fails, the deterministic reply
+          // stands.
+          if (reply.needsModel && hasConversationalModel()) {
+            const decision = await converseWithBree({
+              text,
+              state,
               rateNgnPerUsd,
-              offRampRateNgnPerUsd,
-              ...commandContext,
+              draftReply: reply.messages.join(" "),
             });
-            if (!retry.needsModel) {
-              reply = retry;
-            } else if (decision.reply) {
+            if (decision?.command) {
+              const commandContext = await accountContextFor(decision.command, state.pendingAction);
+              const retry = planAgentReply(state, decision.command, now, {
+                rateNgnPerUsd,
+                offRampRateNgnPerUsd,
+                ...commandContext,
+              });
+              if (!retry.needsModel) {
+                reply = retry;
+              } else if (decision.reply) {
+                reply = { messages: [decision.reply], pendingAction: reply.pendingAction };
+              }
+            } else if (decision?.reply) {
               reply = { messages: [decision.reply], pendingAction: reply.pendingAction };
             }
-          } else if (decision?.reply) {
-            reply = { messages: [decision.reply], pendingAction: reply.pendingAction };
+          }
+          userText = text;
+          if (reply.messages.length === 0 && !reply.commit) {
+            await saveUserState(user.userId, state, stateVersion);
+            return NextResponse.json({ state } satisfies ChatResponse);
           }
         }
-        userText = text;
-        if (reply.messages.length === 0 && !reply.commit) {
-          await saveUserState(user.userId, state, stateVersion);
-          return NextResponse.json({ state } satisfies ChatResponse);
-        }
-      }
 
-      const withUser = breeReducer(state, { type: "USER_MESSAGE", text: userText, at: now });
-      let nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply, at: now });
-      let notice: string | null = null;
+        const withUser = breeReducer(state, { type: "USER_MESSAGE", text: userText, at: now });
+        let nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply, at: now });
+        let notice: string | null = null;
 
-      // Only call the money rail when the local commit actually succeeded
-      // (including the spend-cap and balance rechecks). This keeps the ledger
-      // and the external rail from ever disagreeing.
-      const pending = state.pendingAction;
-      const commitAccepted =
-        Boolean(reply.commit) &&
-        pending !== null &&
-        pending.id === reply.commit?.actionId &&
-        pending.kind === reply.commit?.type &&
-        nextState.treasury !== state.treasury;
-      const committedTx =
-        commitAccepted && pending
-          ? nextState.treasury.transactions.find((tx) => tx.id === `tx-${pending.id}`)
-          : undefined;
+        // Only call the money rail when the local commit actually succeeded
+        // (including the spend-cap and balance rechecks). This keeps the ledger
+        // and the external rail from ever disagreeing.
+        const pending = state.pendingAction;
+        const commitAccepted =
+          Boolean(reply.commit) &&
+          pending !== null &&
+          pending.id === reply.commit?.actionId &&
+          pending.kind === reply.commit?.type &&
+          nextState.treasury !== state.treasury;
+        const committedTx =
+          commitAccepted && pending
+            ? nextState.treasury.transactions.find((tx) => tx.id === `tx-${pending.id}`)
+            : undefined;
 
-      if (commitAccepted && pending) {
-        const isWebhookRail =
-          mode === "live" &&
-          (pending.kind === "onramp" || pending.kind === "offramp" || pending.kind === "transfer");
-        const expectedReference = isWebhookRail
-          ? railReferenceFor(user.userId, pending, committedTx)
-          : null;
-        try {
-          // Index the lookup keys before opening the order so a fast webhook
-          // can resolve this user without scanning every account. The order id
-          // Paj returns is indexed after the rail call.
-          if (expectedReference) {
-            await rememberRailReferences(user.userId, [expectedReference, committedTx?.reference]);
-          }
-          const rail = await executeRailForCommit(pending, user, mode, committedTx, state.treasury);
-          if (rail) {
-            if (isWebhookRail && rail.railOrderId) {
-              try {
-                await rememberRailReferences(user.userId, [rail.railOrderId]);
-              } catch {
-                // The order reference was indexed before the rail call, so the
-                // webhook can still find this user by referenceId.
+        if (commitAccepted && pending) {
+          const isWebhookRail =
+            mode === "live" &&
+            (pending.kind === "onramp" || pending.kind === "offramp" || pending.kind === "transfer");
+          const expectedReference = isWebhookRail
+            ? railReferenceFor(user.userId, pending, committedTx)
+            : null;
+          sideEffectStarted = true;
+          try {
+            // Index the lookup keys before opening the order so a fast webhook
+            // can resolve this user without scanning every account. The order id
+            // Paj returns is indexed after the rail call.
+            if (expectedReference) {
+              await rememberRailReferences(user.userId, [expectedReference, committedTx?.reference]);
+            }
+            const rail = await executeRailForCommit(pending, user, mode, committedTx, state.treasury);
+            if (rail) {
+              if (isWebhookRail && rail.railOrderId) {
+                try {
+                  await rememberRailReferences(user.userId, [rail.railOrderId]);
+                } catch {
+                  // The order reference was indexed before the rail call, so the
+                  // webhook can still find this user by referenceId.
+                }
+              }
+              // Live PajCash orders settle asynchronously. Mark the ledger row
+              // pending and store the rail ids so the webhook can find it.
+              if (isWebhookRail && committedTx) {
+                nextState = {
+                  ...nextState,
+                  treasury: {
+                    ...nextState.treasury,
+                    transactions: nextState.treasury.transactions.map((tx) =>
+                      tx.id === committedTx.id
+                        ? {
+                            ...tx,
+                            status: "pending" as const,
+                            railReference: rail.railReference,
+                            railOrderId: rail.railOrderId,
+                          }
+                        : tx,
+                    ),
+                  },
+                };
+              }
+              if (rail.notice) {
+                notice = rail.notice;
+                const noticeReply: AgentReply = { messages: [rail.notice], kind: "info" };
+                nextState = breeReducer(nextState, { type: "APPLY_AGENT_REPLY", reply: noticeReply, at: now });
               }
             }
-            // Live PajCash orders settle asynchronously. Mark the ledger row
-            // pending and store the rail ids so the webhook can find it.
-            if (isWebhookRail && committedTx) {
-              nextState = {
-                ...nextState,
-                treasury: {
-                  ...nextState.treasury,
-                  transactions: nextState.treasury.transactions.map((tx) =>
-                    tx.id === committedTx.id
-                      ? {
-                          ...tx,
-                          status: "pending" as const,
-                          railReference: rail.railReference,
-                          railOrderId: rail.railOrderId,
-                        }
-                      : tx,
-                  ),
-                },
-              };
-            }
-            if (rail.notice) {
-              notice = rail.notice;
-              const noticeReply: AgentReply = { messages: [rail.notice], kind: "info" };
-              nextState = breeReducer(nextState, { type: "APPLY_AGENT_REPLY", reply: noticeReply, at: now });
-            }
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : "The rail did not accept the request.";
+            // Roll the local state back and keep the pending quote so the user
+            // can retry; nothing moved.
+            const failureReply: AgentReply = {
+              messages: [`That did not go through, so nothing moved. ${detail}`],
+              pendingAction: pending,
+              kind: "info",
+            };
+            nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply: failureReply, at: now });
           }
-        } catch (error) {
-          const detail = error instanceof Error ? error.message : "The rail did not accept the request.";
-          // Roll the local state back and keep the pending quote so the user
-          // can retry; nothing moved.
-          const failureReply: AgentReply = {
-            messages: [`That did not go through, so nothing moved. ${detail}`],
-            pendingAction: pending,
-            kind: "info",
-          };
-          nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply: failureReply, at: now });
         }
-      }
-      await saveUserState(user.userId, nextState, stateVersion);
-      const response: ChatResponse = notice ? { state: nextState, notice } : { state: nextState };
-      return NextResponse.json(response);
+        await saveUserState(user.userId, nextState, stateVersion);
+        const response: ChatResponse = notice ? { state: nextState, notice } : { state: nextState };
+        return NextResponse.json(response);
     });
+
+    // The per-user lock should prevent conflicts. If one still slips through
+    // (for example a lease expired during a slow request), replay the whole
+    // read-plan-write only when no money rail was touched.
+    const MAX_CONFLICT_RETRIES = 3;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await attemptRequest();
+      } catch (error) {
+        if (
+          error instanceof StateConflictError &&
+          !sideEffectStarted &&
+          attempt < MAX_CONFLICT_RETRIES
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 75 * (attempt + 1)));
+          continue;
+        }
+        throw error;
+      }
+    }
   } catch (error) {
     if (error instanceof AuthError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    if (error instanceof StateConflictError) {
+      return NextResponse.json(
+        { error: "Your account was updated by another request. Please try again." },
+        { status: 409 },
+      );
     }
     const message = error instanceof Error ? error.message : "Chat request failed.";
     return NextResponse.json({ error: message }, { status: 500 });

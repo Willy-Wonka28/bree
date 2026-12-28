@@ -1,7 +1,6 @@
 "use client";
 
 import { Download, Microphone, MultiplePages, SendDiagonal } from "iconoir-react";
-import { useRouter } from "next/navigation";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { BankLogo } from "@/components/chat/BankLogo";
 import { QuickReplies } from "@/components/chat/QuickReplies";
@@ -213,7 +212,6 @@ function DownloadStatementButton({ treasury }: { treasury: ReturnType<typeof use
 }
 
 export default function ChatPage() {
-  const router = useRouter();
   const { isReady, isAuthenticated } = useRequireAuth();
   const { state, isTyping, notice, sendMessage, chooseAction } = useBree();
 
@@ -224,17 +222,17 @@ export default function ChatPage() {
 
   const inputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const promptHandledRef = useRef(false);
 
   // Live wall clock. The server and hydration pass get null, then it ticks in Lagos-local time.
   const nowSeconds = useNowSeconds();
   const now = nowSeconds === null ? null : new Date(nowSeconds * 1000);
 
   // Activity quick actions arrive as /chat?prompt=... and prefill the composer
-  // once signed in, so the user can review and edit before sending.
+  // once signed in, so the user can review and edit before sending. Clean the
+  // query with history.replaceState instead of a router navigation, which can
+  // remount this page and wipe the prefilled draft.
   useEffect(() => {
-    if (!isReady || !isAuthenticated || promptHandledRef.current) return;
-    promptHandledRef.current = true;
+    if (!isReady || !isAuthenticated) return;
 
     const params = new URLSearchParams(window.location.search);
     let prompt: string | null = params.get("prompt");
@@ -247,15 +245,18 @@ export default function ChatPage() {
     if (params.has("prompt")) {
       params.delete("prompt");
       const query = params.toString();
-      router.replace(query ? `/chat?${query}` : "/chat", { scroll: false });
+      const cleanUrl = `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`;
+      window.history.replaceState(window.history.state, "", cleanUrl);
     }
     const text = prompt?.trim();
-    if (text) {
+    if (!text) return;
+    const frame = window.requestAnimationFrame(() => {
       setComposerNotice(null);
       setDraft(text);
-      window.requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [isReady, isAuthenticated, router]);
+      inputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [isReady, isAuthenticated]);
 
   const groups = useMemo(() => groupByDay(state.messages), [state.messages]);
 

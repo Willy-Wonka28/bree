@@ -212,6 +212,27 @@ describe("Vercel Blob state store", () => {
     expect(order).toEqual(["first-start", "first-end", "second"]);
     expect([...harness.files.keys()].some((key) => key.startsWith("bree/locks/"))).toBe(false);
   });
+
+  it("does not leak an unhandled rejection when locked work fails", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      await expect(
+        withUserLock("user-1", async () => {
+          throw new Error("boom");
+        }),
+      ).rejects.toThrow("boom");
+      // Give Node a full turn to emit any unhandled rejection from the queue
+      // guard before running the next locked task.
+      await new Promise((resolve) => setImmediate(resolve));
+      await expect(withUserLock("user-1", async () => "ok")).resolves.toBe("ok");
+      expect(unhandled).toEqual([]);
+      expect([...harness.files.keys()].some((key) => key.startsWith("bree/locks/"))).toBe(false);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
 });
 
 describe("local file fallback", () => {

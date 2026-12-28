@@ -20,13 +20,19 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid webhook signature." }, { status: 401 });
   }
 
+  let payload: {
+    id?: string;
+    referenceId?: string;
+    orderId?: string;
+    status?: string;
+  };
   try {
-    const payload = JSON.parse(rawBody) as {
-      id?: string;
-      referenceId?: string;
-      orderId?: string;
-      status?: string;
-    };
+    payload = JSON.parse(rawBody) as typeof payload;
+  } catch {
+    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  }
+
+  try {
     const reference = payload.referenceId ?? payload.orderId ?? payload.id;
     const status = mapStatus(payload.status);
     const updated = reference ? await updateTransactionStatusByReference(reference, status) : false;
@@ -36,7 +42,10 @@ export async function POST(request: Request) {
       status: payload.status ?? null,
       updated,
     });
-  } catch {
-    return NextResponse.json({ error: "Invalid JSON payload." }, { status: 400 });
+  } catch (error) {
+    // Storage failures must look like a server error so the rail retries the
+    // webhook instead of treating it as a bad payload and giving up.
+    const message = error instanceof Error ? error.message : "Could not update transaction.";
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }
