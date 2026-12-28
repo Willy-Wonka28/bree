@@ -4,7 +4,7 @@ import Image from "next/image";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 const MIN_SPLASH_MS = 2500;
-const FADE_MS = 750;
+const FADE_MS = 500;
 const SPLASH_ATTR = "pwaSplash";
 
 function isInstalledPwa(): boolean {
