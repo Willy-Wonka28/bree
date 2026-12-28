@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-const MIN_SPLASH_MS = 900;
+const MIN_SPLASH_MS = 2500;
 const FADE_MS = 450;
 const SPLASH_ATTR = "pwaSplash";
 
