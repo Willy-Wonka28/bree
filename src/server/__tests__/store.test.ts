@@ -63,7 +63,8 @@ vi.mock("@vercel/blob", () => ({
         contentDisposition: "",
         cacheControl: "",
         uploadedAt: new Date(),
-        etag: file.etag,
+        // Compressed Blob GET responses can carry a weak ETag.
+        etag: `W/${file.etag}`,
         contentType: "application/json",
         size: file.body.length,
       },

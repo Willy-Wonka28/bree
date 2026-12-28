@@ -106,10 +106,24 @@ function putJsonOptions(extra: { ifMatch?: string; allowOverwrite?: boolean } = 
   };
 }
 
+/**
+ * Blob GET responses can carry a weak ETag (`W/"..."`) when the response is
+ * compressed, while conditional writes only accept the strong ETag. Strip the
+ * weak prefix so `ifMatch` compares the same value the origin stored; stale
+ * strong ETags are still rejected exactly as before.
+ */
+function toStrongEtag(etag: string | null | undefined): string {
+  if (!etag) return "";
+  return etag.startsWith("W/") ? etag.slice(2) : etag;
+}
+
 async function getBlobText(pathname: string): Promise<{ text: string; etag: string } | null> {
   const result = await get(pathname, { access: "private", useCache: false });
   if (!result || result.statusCode !== 200 || !result.stream) return null;
-  return { text: await new Response(result.stream).text(), etag: result.blob.etag };
+  return {
+    text: await new Response(result.stream).text(),
+    etag: toStrongEtag(result.blob.etag),
+  };
 }
 
 function parseState(raw: string): AppState | null {
@@ -171,7 +185,7 @@ async function writeBlobState(
       ...putJsonOptions(version ? { ifMatch: version } : {}),
       ...(version ? {} : { allowOverwrite: false }),
     });
-    return saved.etag;
+    return toStrongEtag(saved.etag);
   } catch (error) {
     if (error instanceof BlobPreconditionFailedError) throw new StateConflictError();
     if (!version) {
@@ -366,7 +380,7 @@ async function withBlobLease<T>(userHash: string, fn: () => Promise<T>): Promise
           lockBody(owner),
           putJsonOptions({ allowOverwrite: false }),
         );
-        etag = created.etag;
+        etag = toStrongEtag(created.etag);
         break;
       } catch (error) {
         // A competing request may have created the lock first. Confirm that
@@ -381,7 +395,7 @@ async function withBlobLease<T>(userHash: string, fn: () => Promise<T>): Promise
           lockBody(owner),
           putJsonOptions({ ifMatch: current.etag }),
         );
-        etag = stolen.etag;
+        etag = toStrongEtag(stolen.etag);
         break;
       } catch (error) {
         if (!(error instanceof BlobPreconditionFailedError)) throw error;
@@ -404,7 +418,7 @@ async function withBlobLease<T>(userHash: string, fn: () => Promise<T>): Promise
           lockBody(owner),
           putJsonOptions({ ifMatch: etag }),
         );
-        etag = renewed.etag;
+        etag = toStrongEtag(renewed.etag);
       } catch (error) {
         if (error instanceof BlobPreconditionFailedError) lease.lost = true;
       }

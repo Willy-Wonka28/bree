@@ -267,6 +267,14 @@ describe("on-ramp flow with two-part yield opt-in", () => {
     expect(stale.treasury).toEqual(done.treasury);
   });
 
+  it("quotes plain-language naira amounts with commas and filler words", () => {
+    const state = send(createInitialState(), "I want to add about 20,000 naira to my account");
+    expect(lastMessage(state).text).toBe(
+      "On-ramp quote: ₦20,000 converts to $12.50 USDC at ₦1,600/$ through PajCash. Do you want me to automatically route your USDC into a yield protocol?",
+    );
+    expect(state.pendingAction).toMatchObject({ kind: "onramp", ngnKobo: 2_000_000 });
+  });
+
   it("asks for an amount and enforces the minimum and floor rounding", () => {
     const initial = createInitialState();
     const noAmount = send(initial, "Add money from my bank");
