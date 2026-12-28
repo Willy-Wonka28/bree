@@ -7,7 +7,8 @@ import { appendAgentMessage } from "@/lib/agent";
 import { createInitialState, SEED_MESSAGES } from "@/lib/fixtures";
 import { formatUsd } from "@/lib/money";
 import { getBreeMode } from "@/lib/mode";
-import type { AppState, Transaction } from "@/lib/types";
+import type { AppState, PajKycState, PajKycStatus, Transaction } from "@/lib/types";
+import { userHashFromPajExternalUserId } from "@/server/paj-identity";
 
 /**
  * Per-user state lives in a private Vercel Blob store when Blob credentials
@@ -585,6 +586,50 @@ function settlementMessage(
  * user, and updates the matching transaction's status idempotently. On a
  * final status it also appends a Bree message so the user is told the outcome.
  */
+function mapPajKycStatus(rawStatus: string): PajKycStatus | null {
+  const value = rawStatus.trim().toUpperCase();
+  if (value === "VERIFIED") return "verified";
+  if (value === "DECLINED") return "declined";
+  if (value === "IN_REVIEW" || value === "OTP_SENT" || value === "OPEN" || value === "PENDING") return "pending";
+  return null;
+}
+
+/**
+ * Updates a user's stored PajCash KYC status from a webhook or customer lookup.
+ * The externalUserId is mapped back to the same state hash used by the account
+ * store, so no user scan is needed. A missing state or unknown id is harmless.
+ */
+export async function updatePajKycStatus(
+  externalUserId: string,
+  rawStatus: string,
+  tier?: number,
+): Promise<boolean> {
+  const status = mapPajKycStatus(rawStatus);
+  const userHash = userHashFromPajExternalUserId(externalUserId);
+  if (!status || !userHash) return false;
+  return withUserHashLock(userHash, async () => {
+    const loaded = await readExistingStateByHash(userHash);
+    if (!loaded) return false;
+    const now = new Date().toISOString();
+    const previous = loaded.state.pajKyc;
+    if (previous?.externalUserId === externalUserId && previous.status === status && previous.tier === tier) {
+      return false;
+    }
+    const nextKyc: PajKycState = {
+      externalUserId,
+      status,
+      ...(typeof tier === "number" ? { tier } : {}),
+      ...(status === "verified"
+        ? { verifiedAt: previous?.status === "verified" && previous.verifiedAt ? previous.verifiedAt : now }
+        : {}),
+      updatedAt: now,
+    };
+    const updated: AppState = { ...loaded.state, pajKyc: nextKyc };
+    await writeStateByHash(userHash, updated, loaded.version);
+    return true;
+  });
+}
+
 export async function updateTransactionStatusByReference(
   referenceId: string,
   status: "pending" | "completed" | "failed",

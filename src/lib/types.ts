@@ -1,5 +1,12 @@
 /** Shared domain types for Bree's treasury, transcript and pending actions. */
 
+export interface AccountResolutionContext {
+  bankName: string;
+  bankCode: string;
+  accountName: string;
+  simulated?: boolean;
+}
+
 export type IconTone = "blue" | "green" | "coral" | "neutral";
 
 export type TransactionKind = "yield" | "onramp" | "offramp" | "transfer" | "bill" | "other";
@@ -104,6 +111,8 @@ export interface OnRampAction {
   yieldChoice?: YieldChoice;
   /** Percentage of the on-ramp routed to yield (1-100). */
   yieldPercent?: number;
+  /** A timed-out rail call may have created an order; block a blind retry. */
+  railAmbiguous?: boolean;
 }
 
 export interface OffRampAction {
@@ -127,6 +136,8 @@ export interface OffRampAction {
   accountNumber?: string;
   /** True when the account name came from the deterministic demo resolver. */
   simulatedResolution?: boolean;
+  /** A timed-out rail call may have created an order; block a blind retry. */
+  railAmbiguous?: boolean;
 }
 
 export interface TransferAction {
@@ -143,6 +154,8 @@ export interface TransferAction {
   specified: "usd" | "ngn";
   /** True when the account name came from the deterministic demo resolver. */
   simulatedResolution?: boolean;
+  /** A timed-out rail call may have created an order; block a blind retry. */
+  railAmbiguous?: boolean;
 }
 
 export interface SpendCapAction {
@@ -194,12 +207,19 @@ export interface AgentReply {
   commit?: { type: CommitType; actionId: string };
   /** Optional kind override for the appended messages (e.g. statement). */
   kind?: MessageKind;
-  /**
-   * Internal hint: the deterministic reply is a canned fallback or small-talk
-   * line, so the server may ask the conversational model to phrase it better
-   * or normalise free-form text into a command. Never sent to the client as-is.
-   */
-  needsModel?: boolean;
+    /** Per-user PajCash KYC state change produced while handling the message. */
+  pajKyc?: PajKycState;
+}
+
+/** Per-user PajCash compliance state. The external id is stable for this Bree user. */
+export type PajKycStatus = "unstarted" | "link_sent" | "pending" | "verified" | "declined";
+
+export interface PajKycState {
+  externalUserId: string;
+  status: PajKycStatus;
+  tier?: number;
+  verifiedAt?: string;
+  updatedAt?: string;
 }
 
 export interface AppState {
@@ -208,6 +228,8 @@ export interface AppState {
   pendingAction: PendingAction | null;
   /** Monotonic counter for deterministic message and action ids. */
   nextId: number;
+  /** PajCash per-user KYC linkage, once the user starts verification. */
+  pajKyc?: PajKycState;
 }
 
 export type AppAction =

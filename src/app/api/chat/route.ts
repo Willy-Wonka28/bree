@@ -1,29 +1,43 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { breeReducer, continuePending, normaliseTranscript, planAgentReply } from "@/lib/agent";
-import {
-  detectAccountNumber,
-  extractTransferRequest,
-  findBankByName,
-  findBankInText,
-  type BankInfo,
-} from "@/lib/banks";
+import { breeReducer, continuePending } from "@/lib/agent";
 import { formatNgn, formatUsd } from "@/lib/money";
 import { getBreeMode } from "@/lib/mode";
-import type { ActionChoice, AgentReply, ChatResponse, PendingAction, TreasuryState } from "@/lib/types";
+import type {
+  ActionChoice,
+  AgentReply,
+  AppState,
+  ChatResponse,
+  PendingAction,
+  PajKycState,
+  TreasuryState,
+} from "@/lib/types";
 import { authenticateRequest, AuthError } from "@/server/auth";
 import {
+  createPajKycLink,
   createPajOfframp,
   createPajOnramp,
+  getPajCustomer,
   getPajRates,
+  hasPajApiKey,
+  logPajError,
   PAJ_ONRAMP_MAX_NGN_KOBO,
+  PajRailError,
+  RailUnavailableError,
   resolvePajBankCode,
+  SAFE_RAIL_COPY,
+  safeRailMessage,
 } from "@/server/pajcash";
+import { pajExternalUserIdFor } from "@/server/paj-identity";
 import { resolveBankAccount } from "@/server/paystack";
-import { converseWithBree, hasConversationalModel } from "@/server/llm";
+import { createPlannerClient } from "@/server/llm";
+import { executePlan, SAFE_PLANNER_FAILURE, type ExecutorKycContext } from "@/server/planner/executor";
+import type { PlannerCapabilities, PlannerPlan } from "@/server/planner/schema";
+import { validatePlan } from "@/server/planner/validate";
 import {
   getUsdcBalanceUsdCents,
   getUserWalletAddress,
+  hasWalletCustody,
   sendUsdcToAddress,
   signAndExecuteServerTx,
 } from "@/server/signer";
@@ -43,42 +57,184 @@ interface ChatBody {
   choice?: ActionChoice;
 }
 
-async function accountContextFor(
-  text: string,
-  pending?: PendingAction | null,
-): Promise<{
-  accountResolution?: { bankName: string; bankCode: string; accountName: string; simulated?: boolean };
-  accountError?: string;
-}> {
-  const normalised = normaliseTranscript(text);
-  const request = extractTransferRequest(normalised);
-  let accountNumber: string | null = request?.accountNumber ?? null;
-  let bank: BankInfo | null = request?.bank ?? null;
-  if (!accountNumber || !bank) {
-    const candidateNumber = detectAccountNumber(normalised);
-    const candidateBank = findBankInText(normalised);
-    if (candidateNumber && candidateBank) {
-      accountNumber = candidateNumber;
-      bank = candidateBank;
-    }
+function publicState(state: AppState): AppState {
+  const rest = { ...state };
+  delete rest.pajKyc;
+  return rest;
+}
+
+function requestBaseUrl(request: Request): string | null {
+  const configured = process.env.BREE_APP_URL?.trim() || process.env.NEXT_PUBLIC_APP_URL?.trim();
+  let raw = configured ?? "";
+  if (!raw) {
+    const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+    const requestUrl = new URL(request.url);
+    const proto = forwardedProto || requestUrl.protocol.replace(":", "");
+    const host = forwardedHost || request.headers.get("host") || requestUrl.host;
+    raw = `${proto}://${host}`;
   }
-  // While Bree is collecting cashout details, one reply can carry only the
-  // account number (or only the bank). Reuse the other half from the pending plan.
-  if ((!accountNumber || !bank) && pending?.kind === "offramp" && pending.phase === "collect_details") {
-    if (!accountNumber && pending.accountNumber) accountNumber = pending.accountNumber;
-    if (!bank && pending.bankLabel) bank = findBankByName(pending.bankLabel);
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" ? url.origin : null;
+  } catch {
+    return null;
   }
-  if (!accountNumber || !bank) return {};
-  const resolution = await resolveBankAccount(accountNumber, bank);
-  if ("error" in resolution) return { accountError: resolution.error };
+}
+
+function capabilitiesFor(mode: "live" | "demo", baseUrl: string | null): PlannerCapabilities {
+  if (mode === "demo") {
+    return { addFunds: true, sendToBank: true, cashOut: true, yield: true };
+  }
+  const pajKey = Boolean(process.env.PAJ_API_KEY?.trim());
+  const paystackKey = Boolean(process.env.PAYSTACK_SECRET_KEY?.trim());
+  const wallet = hasWalletCustody();
   return {
-    accountResolution: {
-      bankName: resolution.bankName,
-      bankCode: resolution.bankCode,
-      accountName: resolution.accountName,
-      simulated: resolution.simulated,
-    },
+    addFunds: pajKey && wallet && Boolean(baseUrl),
+    sendToBank: pajKey && wallet && paystackKey,
+    cashOut: pajKey && wallet && paystackKey,
+    yield: wallet,
   };
+}
+
+function planAllowed(plan: PlannerPlan, capabilities: PlannerCapabilities): boolean {
+  switch (plan.action) {
+    case "add_funds":
+      return capabilities.addFunds;
+    case "send_to_bank":
+      return capabilities.sendToBank;
+    case "cash_out":
+      return capabilities.cashOut;
+    case "supply_yield":
+    case "withdraw_yield":
+      return capabilities.yield;
+    default:
+      return true;
+  }
+}
+
+function unavailableMessageFor(plan: PlannerPlan): string {
+  if (plan.action === "add_funds") return SAFE_RAIL_COPY.onrampUnavailable;
+  if (plan.action === "send_to_bank" || plan.action === "cash_out") return SAFE_RAIL_COPY.payoutUnavailable;
+  return "That isn't available right now. Nothing moved.";
+}
+
+/**
+ * Refreshes the user's Paj KYC status against the live customer endpoint when
+ * a record exists. No record means the user has not started verification yet.
+ */
+async function refreshKyc(
+  state: AppState,
+  userId: string,
+  mode: "live" | "demo",
+): Promise<{ state: AppState; kyc: ExecutorKycContext }> {
+  if (mode === "demo") {
+    return { state, kyc: { required: false, status: "verified" } };
+  }
+  const externalUserId = state.pajKyc?.externalUserId ?? pajExternalUserIdFor(userId);
+  if (!state.pajKyc?.externalUserId) {
+    return {
+      state,
+      kyc: { required: true, status: "needs_kyc", externalUserId },
+    };
+  }
+  try {
+    const customer = await getPajCustomer(externalUserId);
+    const now = new Date().toISOString();
+    if (!customer) {
+      const nextKyc: PajKycState = { externalUserId, status: "unstarted", updatedAt: now };
+      return {
+        state: { ...state, pajKyc: nextKyc },
+        kyc: { required: true, status: "needs_kyc", externalUserId },
+      };
+    }
+    if (customer.status === "VERIFIED") {
+      const nextKyc: PajKycState = {
+        externalUserId,
+        status: "verified",
+        ...(typeof customer.tier === "number" ? { tier: customer.tier } : {}),
+        verifiedAt:
+          state.pajKyc.status === "verified" && state.pajKyc.verifiedAt ? state.pajKyc.verifiedAt : now,
+        updatedAt: now,
+      };
+      return {
+        state: { ...state, pajKyc: nextKyc },
+        kyc: {
+          required: true,
+          status: "verified",
+          externalUserId,
+          ...(typeof customer.tier === "number" ? { tier: customer.tier } : {}),
+        },
+      };
+    }
+    const nextStatus = customer.status === "DECLINED" ? "declined" : "pending";
+    const nextKyc: PajKycState = {
+      externalUserId,
+      status: nextStatus,
+      ...(typeof customer.tier === "number" ? { tier: customer.tier } : {}),
+      updatedAt: now,
+    };
+    return {
+      state: { ...state, pajKyc: nextKyc },
+      kyc: { required: true, status: "needs_kyc", externalUserId },
+    };
+  } catch (error) {
+    logPajError(error, { context: "kyc_refresh" });
+    return {
+      state,
+      kyc: { required: true, status: "unavailable", externalUserId },
+    };
+  }
+}
+
+function kycLinkFactory(
+  userId: string,
+  mode: "live" | "demo",
+  baseUrl: string | null,
+): ExecutorKycContext["createLink"] {
+  return async () => {
+    const externalUserId = pajExternalUserIdFor(userId);
+    if (mode === "demo") {
+      return {
+        ok: true,
+        url: "https://compliance.paj.cash/demo",
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      };
+    }
+    if (!baseUrl) {
+      const error = new RailUnavailableError("kyc_link", { code: "https_callback_missing" });
+      logPajError(error, { context: "kyc_link" });
+      return { ok: false, error };
+    }
+    try {
+      const link = await createPajKycLink({
+        externalUserId,
+        callbackUrl: `${baseUrl}/chat?kyc=done`,
+      });
+      return { ok: true, url: link.url, expiresAt: link.expiresAt };
+    } catch (error) {
+      logPajError(error, { context: "kyc_link" });
+      return { ok: false, error };
+    }
+  };
+}
+
+async function verifiedPajExternalId(state: AppState): Promise<string> {
+  if (!hasPajApiKey()) {
+    throw new RailUnavailableError("preflight", { code: "missing_api_key" });
+  }
+  if (!hasWalletCustody()) {
+    throw new RailUnavailableError("preflight", { code: "wallet_custody_missing" });
+  }
+  const kyc = state.pajKyc;
+  if (!kyc?.externalUserId || kyc.status !== "verified") {
+    throw new RailUnavailableError("preflight", { code: "kyc_not_verified" });
+  }
+  const customer = await getPajCustomer(kyc.externalUserId);
+  if (!customer || customer.status !== "VERIFIED") {
+    throw new RailUnavailableError("preflight", { code: "kyc_not_verified" });
+  }
+  return kyc.externalUserId;
 }
 
 export async function POST(request: Request) {
@@ -96,18 +252,20 @@ export async function POST(request: Request) {
         sideEffectStarted = false;
         const now = new Date().toISOString();
         const mode = getBreeMode();
+        const baseUrl = requestBaseUrl(request);
+        const capabilities = capabilitiesFor(mode, baseUrl);
         const snapshot = await readUserState(user.userId);
         let state = snapshot.state;
         const stateVersion: StateVersion = snapshot.version;
-        let rates: { onRamp: number; offRamp: number };
+
+        let rates: { onRamp: number; offRamp: number } | null = null;
         try {
           rates = await getPajRates();
         } catch (error) {
-          const message = error instanceof Error ? error.message : "PajCash rate lookup failed.";
-          return NextResponse.json({ error: message }, { status: 503 });
+          logPajError(error, { context: "rates" });
         }
-        const rateNgnPerUsd = rates.onRamp;
-        const offRampRateNgnPerUsd = rates.offRamp;
+        const rateNgnPerUsd = rates?.onRamp ?? null;
+        const offRampRateNgnPerUsd = rates?.offRamp ?? null;
 
         // Refresh live yield rates before answering so comparisons and yield
         // previews always use current numbers. If the source is down we leave
@@ -123,8 +281,15 @@ export async function POST(request: Request) {
               yieldFetchedAt: now,
             },
           };
-        } catch {
-          // Keep existing values; the planner checks for zero and says so.
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              level: "warn",
+              provider: "defillama",
+              event: "yield_rates_unavailable",
+              errorName: error instanceof Error ? error.name : "unknown",
+            }),
+          );
         }
 
         let reply: AgentReply | null = null;
@@ -134,53 +299,82 @@ export async function POST(request: Request) {
           const resolution = continuePending(state, body.actionId, body.choice);
           if (!resolution) {
             await saveUserState(user.userId, state, stateVersion);
-            return NextResponse.json({ state } satisfies ChatResponse);
+            return NextResponse.json({ state: publicState(state) } satisfies ChatResponse);
           }
           userText = resolution.userText;
           reply = resolution.reply;
         } else {
-          const text = typeof body.text === "string" ? body.text.trim() : "";
-          if (!text) {
+          const rawText = typeof body.text === "string" ? body.text.trim() : "";
+          if (!rawText) {
             await saveUserState(user.userId, state, stateVersion);
-            return NextResponse.json({ state } satisfies ChatResponse);
+            return NextResponse.json({ state: publicState(state) } satisfies ChatResponse);
           }
-          const accountContext = await accountContextFor(text, state.pendingAction);
-          const agentContext = { rateNgnPerUsd, offRampRateNgnPerUsd, ...accountContext };
-          reply = planAgentReply(state, text, now, agentContext);
+          userText = rawText;
 
-          // When the deterministic planner only has a canned fallback or
-          // small-talk line, let the conversational model either phrase a
-          // natural reply or normalise free-form text into a command. Commands
-          // always go back through the planner, which still owns every policy
-          // check. If the model is unavailable or fails, the deterministic reply
-          // stands.
-          if (reply.needsModel && hasConversationalModel()) {
-            const decision = await converseWithBree({
-              text,
+          const refreshed = await refreshKyc(state, user.userId, mode);
+          state = refreshed.state;
+
+          const planner = createPlannerClient();
+          if (!planner.enabled) {
+            console.error(
+              JSON.stringify({
+                level: "warn",
+                provider: "openrouter",
+                event: "planner_unavailable",
+                code: "MODEL_UNAVAILABLE",
+              }),
+            );
+            reply = { messages: [SAFE_PLANNER_FAILURE], kind: "info" };
+          } else {
+            const modelPlan = await planner.plan({
+              rawText,
               state,
+              capabilities,
               rateNgnPerUsd,
-              draftReply: reply.messages.join(" "),
+              offRampRateNgnPerUsd,
             });
-            if (decision?.command) {
-              const commandContext = await accountContextFor(decision.command, state.pendingAction);
-              const retry = planAgentReply(state, decision.command, now, {
-                rateNgnPerUsd,
-                offRampRateNgnPerUsd,
-                ...commandContext,
-              });
-              if (!retry.needsModel) {
-                reply = retry;
-              } else if (decision.reply) {
-                reply = { messages: [decision.reply], pendingAction: reply.pendingAction };
+            if (!modelPlan.ok) {
+              reply = { messages: [SAFE_PLANNER_FAILURE], kind: "info" };
+            } else {
+              const validated = validatePlan(rawText, modelPlan.name, modelPlan.args);
+              if (!validated.ok) {
+                console.error(
+                  JSON.stringify({
+                    level: "warn",
+                    event: "planner_plan_rejected",
+                    tool: modelPlan.name,
+                    reason: validated.reason,
+                  }),
+                );
+                reply = { messages: [SAFE_PLANNER_FAILURE], kind: "info" };
+              } else if (!planAllowed(validated.plan, capabilities)) {
+                console.error(
+                  JSON.stringify({
+                    level: "warn",
+                    event: "planner_action_unavailable",
+                    action: validated.plan.action,
+                  }),
+                );
+                reply = {
+                  messages: [unavailableMessageFor(validated.plan)],
+                  pendingAction: null,
+                  kind: "info",
+                };
+              } else {
+                reply = await executePlan(validated.plan, {
+                  state,
+                  mode,
+                  now,
+                  rateNgnPerUsd,
+                  offRampRateNgnPerUsd,
+                  kyc: {
+                    ...refreshed.kyc,
+                    createLink: kycLinkFactory(user.userId, mode, baseUrl),
+                  },
+                  resolveAccount: resolveBankAccount,
+                });
               }
-            } else if (decision?.reply) {
-              reply = { messages: [decision.reply], pendingAction: reply.pendingAction };
             }
-          }
-          userText = text;
-          if (reply.messages.length === 0 && !reply.commit) {
-            await saveUserState(user.userId, state, stateVersion);
-            return NextResponse.json({ state } satisfies ChatResponse);
           }
         }
 
@@ -189,8 +383,7 @@ export async function POST(request: Request) {
         let notice: string | null = null;
 
         // Only call the money rail when the local commit actually succeeded
-        // (including the spend-cap and balance rechecks). This keeps the ledger
-        // and the external rail from ever disagreeing.
+        // (including the spend-cap and balance rechecks).
         const pending = state.pendingAction;
         const commitAccepted =
           Boolean(reply.commit) &&
@@ -212,13 +405,30 @@ export async function POST(request: Request) {
             : null;
           sideEffectStarted = true;
           try {
+            let externalUserId = "";
+            if (isWebhookRail) {
+              if ("railAmbiguous" in pending && pending.railAmbiguous) {
+                throw new RailUnavailableError(pending.kind, {
+                  code: "rail_ambiguous",
+                  referenceId: expectedReference ?? undefined,
+                });
+              }
+              externalUserId = await verifiedPajExternalId(state);
+            }
             // Index the lookup keys before opening the order so a fast webhook
             // can resolve this user without scanning every account. The order id
             // Paj returns is indexed after the rail call.
             if (expectedReference) {
               await rememberRailReferences(user.userId, [expectedReference, committedTx?.reference]);
             }
-            const rail = await executeRailForCommit(pending, user, mode, committedTx, state.treasury);
+            const rail = await executeRailForCommit(
+              pending,
+              user,
+              mode,
+              committedTx,
+              state.treasury,
+              externalUserId,
+            );
             if (rail) {
               if (isWebhookRail && rail.railOrderId) {
                 try {
@@ -255,21 +465,59 @@ export async function POST(request: Request) {
               }
             }
           } catch (error) {
-            const detail = error instanceof Error ? error.message : "The rail did not accept the request.";
-            // Roll the local state back and keep the pending quote so the user
-            // can retry; nothing moved.
-            const failureReply: AgentReply = {
-              messages: [`That did not go through, so nothing moved. ${detail}`],
-              pendingAction: pending,
-              kind: "info",
-            };
-            nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply: failureReply, at: now });
+            if (error instanceof PajRailError) {
+              logPajError(error, {
+                context: "rail_commit",
+                actionId: pending.id,
+                actionKind: pending.kind,
+              });
+              const surface = pending.kind === "onramp" ? "onramp" : "payout";
+              const ambiguousRetry =
+                error.code === "rail_ambiguous" || (error.kind === "transient" && error.ambiguous);
+              const keepPending =
+                (error.kind === "transient" && !ambiguousRetry) || (error.kind === "transient" && error.ambiguous);
+              let retryPending: PendingAction | null = null;
+              if (keepPending && pending.kind !== "spend_cap" && pending.kind !== "supply" && pending.kind !== "withdraw") {
+                retryPending =
+                  error.kind === "transient" && error.ambiguous
+                    ? { ...pending, railAmbiguous: true }
+                    : pending;
+              }
+              const failureReply: AgentReply = {
+                messages: [
+                  ambiguousRetry ? SAFE_RAIL_COPY.ambiguous : safeRailMessage(error, surface),
+                ],
+                pendingAction: retryPending,
+                kind: "info",
+              };
+              nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply: failureReply, at: now });
+            } else {
+              // Wallet/yield or unknown failure: detailed diagnostics stay in
+              // server logs; the user sees one calm sentence and nothing moves.
+              console.error(
+                JSON.stringify({
+                  level: "error",
+                  event: "rail_commit_failed",
+                  actionId: pending.id,
+                  actionKind: pending.kind,
+                  errorName: error instanceof Error ? error.name : "unknown",
+                  error: error instanceof Error ? error.message : String(error),
+                }),
+              );
+              const failureReply: AgentReply = {
+                messages: ["An error occurred. Nothing moved. Please try again."],
+                pendingAction: null,
+                kind: "info",
+              };
+              nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply: failureReply, at: now });
+            }
           }
         }
         await saveUserState(user.userId, nextState, stateVersion);
-        const response: ChatResponse = notice ? { state: nextState, notice } : { state: nextState };
+        const visibleState = publicState(nextState);
+        const response: ChatResponse = notice ? { state: visibleState, notice } : { state: visibleState };
         return NextResponse.json(response);
-    });
+      });
 
     // The per-user lock should prevent conflicts. If one still slips through
     // (for example a lease expired during a slow request), replay the whole
@@ -300,8 +548,16 @@ export async function POST(request: Request) {
         { status: 409 },
       );
     }
-    const message = error instanceof Error ? error.message : "Chat request failed.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    console.error(
+      JSON.stringify({
+        level: "error",
+        event: "chat_request_failed",
+        errorName: error instanceof Error ? error.name : "unknown",
+        error: error instanceof Error ? error.message : String(error),
+        stack: error instanceof Error ? error.stack : undefined,
+      }),
+    );
+    return NextResponse.json({ error: "An error occurred. Please try again." }, { status: 500 });
   }
 }
 
@@ -324,9 +580,7 @@ async function coverShortfallFromYield(params: {
 }): Promise<string> {
   const walletAddress = getUserWalletAddress(params.userId);
   if (!walletAddress) {
-    throw new Error(
-      "Wallet custody is not configured for live moves. Set BREE_WALLET_MASTER_KEY.",
-    );
+    throw new RailUnavailableError("wallet", { code: "wallet_custody_missing" });
   }
   const idle = await getUsdcBalanceUsdCents(walletAddress);
   let shortfall = params.usdCents - idle;
@@ -353,9 +607,7 @@ async function coverShortfallFromYield(params: {
     shortfall -= take;
   }
   if (shortfall > 0) {
-    throw new Error(
-      `Only ${formatUsd(params.usdCents - shortfall)} could be pulled from your wallet and yield positions, so ${formatUsd(params.usdCents)} could not be covered.`,
-    );
+    throw new RailUnavailableError("wallet", { code: "insufficient_onchain_balance" });
   }
   return notes.join(" ");
 }
@@ -384,15 +636,14 @@ async function executeRailForCommit(
   mode: "live" | "demo",
   committedTx: { reference?: string } | undefined,
   treasury: TreasuryState,
+  externalUserId: string,
 ): Promise<RailExecutionResult | null> {
   if (pending.kind === "spend_cap") return null;
   if (pending.kind === "supply" || pending.kind === "withdraw") {
     if (mode !== "live") return null;
     const walletAddress = getUserWalletAddress(user.userId);
     if (!walletAddress) {
-      throw new Error(
-        "Wallet custody is not configured for live moves. Set BREE_WALLET_MASTER_KEY.",
-      );
+      throw new RailUnavailableError("wallet", { code: "wallet_custody_missing" });
     }
     const transactionBase64 = await buildYieldTxBase64({
       kind: pending.kind,
@@ -417,9 +668,7 @@ async function executeRailForCommit(
     case "onramp": {
       const recipient = mode === "live" ? getUserWalletAddress(user.userId) : user.walletAddress;
       if (!recipient) {
-        throw new Error(
-          "Wallet custody is not configured for live moves. Set BREE_WALLET_MASTER_KEY.",
-        );
+        throw new RailUnavailableError("onramp", { code: "wallet_custody_missing" });
       }
       // Paj caps one on-ramp order at ₦50,000, so a larger amount is opened as
       // several orders. The ledger row keeps one reference; every order sends
@@ -435,6 +684,7 @@ async function executeRailForCommit(
             ngnKobo: chunk,
             recipientAddress: recipient,
             referenceId: railReference,
+            externalUserId,
           }),
         );
       }
@@ -463,6 +713,7 @@ async function executeRailForCommit(
         bankCode: pajBankCode,
         accountNumber: pending.accountNumber,
         referenceId: railReference,
+        externalUserId,
       });
       if (order.simulated) return null;
       const yieldNote = await coverShortfallFromYield({
@@ -489,6 +740,7 @@ async function executeRailForCommit(
         bankCode: pajBankCode,
         accountNumber: pending.accountNumber,
         referenceId: railReference,
+        externalUserId,
       });
       if (order.simulated) return null;
       const yieldNote = await coverShortfallFromYield({

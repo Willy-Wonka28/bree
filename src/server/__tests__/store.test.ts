@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createInitialState } from "@/lib/fixtures";
 import type { AppState, Transaction } from "@/lib/types";
+import { pajExternalUserIdFor } from "@/server/paj-identity";
 
 const harness = vi.hoisted(() => {
   class BlobPreconditionFailedError extends Error {}
@@ -85,6 +86,7 @@ import {
   readUserState,
   rememberRailReferences,
   saveUserState,
+  updatePajKycStatus,
   updateTransactionStatusByReference,
   withUserLock,
 } from "../store";
@@ -196,6 +198,28 @@ describe("Vercel Blob state store", () => {
 
     // Lookup by the ledger reference index key also works.
     expect(await updateTransactionStatusByReference("UNKNOWN-REFERENCE", "completed")).toBe(false);
+  });
+
+  it("stores the verified PajCash customer externalUserId from a KYC webhook", async () => {
+    await readUserState("user-1");
+    const externalUserId = pajExternalUserIdFor("user-1");
+
+    expect(await updatePajKycStatus(externalUserId, "IN_REVIEW", 1)).toBe(true);
+    expect((await getUserState("user-1")).pajKyc).toMatchObject({
+      externalUserId,
+      status: "pending",
+      tier: 1,
+    });
+
+    expect(await updatePajKycStatus(externalUserId, "VERIFIED", 2)).toBe(true);
+    const verified = await getUserState("user-1");
+    expect(verified.pajKyc).toMatchObject({ externalUserId, status: "verified", tier: 2 });
+    expect(verified.pajKyc?.verifiedAt).toBeTruthy();
+
+    // Idempotent and harmless for unknown ids or statuses.
+    expect(await updatePajKycStatus(externalUserId, "VERIFIED", 2)).toBe(false);
+    expect(await updatePajKycStatus("bree_unknown", "VERIFIED", 2)).toBe(false);
+    expect(await updatePajKycStatus(externalUserId, "UNKNOWN", 2)).toBe(false);
   });
 
   it("serializes work for the same user with a Blob lease", async () => {

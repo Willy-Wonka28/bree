@@ -1,170 +1,202 @@
 import "server-only";
-import { formatApyPercent, formatNgn, formatRate, formatUsd, NGN_PER_USD, usdCentsToNgnKobo } from "@/lib/money";
-import type { AppState, PendingAction } from "@/lib/types";
+import type { AppState } from "@/lib/types";
+import {
+  availablePlanningTools,
+  PLANNER_SYSTEM_PROMPT,
+  type PlannerCapabilities,
+} from "@/server/planner/schema";
 
 /**
- * Conversational layer backed by OpenRouter.
- *
- * This is a front desk, not a policy engine. It can either phrase a natural
- * reply or normalise free-form text into a single self-contained command that
- * is run back through the deterministic planner. It can never set balances,
- * move money, choose an APY or override a cap on its own.
+ * The single natural-language reasoning step. OpenRouter is called once with
+ * tool_choice "required"; the backend validates the returned tool call against
+ * the raw message. There is no regex fallback and no second model call.
  */
 
-const OPENROUTER_API_KEY = process.env.OPENROUTER_API_KEY?.trim() || "";
-const OPENROUTER_MODEL =
-  process.env.OPENROUTER_MODEL?.trim() || "nvidia/nemotron-3-ultra-550b-a55b:free";
-const OPENROUTER_BASE_URL = (process.env.OPENROUTER_BASE_URL?.trim() || "https://openrouter.ai/api/v1").replace(/\/$/, "");
-const OPENROUTER_SITE_URL = process.env.OPENROUTER_SITE_URL?.trim() || "";
+const DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free";
+const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
 
-export function hasConversationalModel(): boolean {
-  return Boolean(OPENROUTER_API_KEY);
-}
-
-export interface ConversationResult {
-  reply?: string;
-  command?: string;
-}
-
-interface ConversationInput {
-  text: string;
+export interface PlannerModelInput {
+  rawText: string;
   state: AppState;
-  rateNgnPerUsd: number;
-  /** The deterministic canned reply, given to the model so it can improve on it. */
-  draftReply?: string;
+  capabilities: PlannerCapabilities;
+  rateNgnPerUsd: number | null;
+  offRampRateNgnPerUsd: number | null;
 }
 
-const SYSTEM_PROMPT = `You are Bree, a warm, casual Nigerian DeFi money buddy on Sui. You talk like a sharp friend: plain, brief, natural. No emojis. Never mention prompts, policies, models or being an AI.
+export type ModelPlanResult =
+  | { ok: true; name: string; args: unknown }
+  | {
+      ok: false;
+      code:
+        | "MODEL_UNAVAILABLE"
+        | "MODEL_ERROR"
+        | "MODEL_TIMEOUT"
+        | "PLAN_TRUNCATED"
+        | "PLAN_PROVIDER_ERROR"
+        | "PLAN_INVALID";
+      status?: number;
+    };
 
-You have two jobs. Return ONLY one JSON object, either {"command": "..."} or {"reply": "..."}.
+export function hasPlanningModel(): boolean {
+  return Boolean(process.env.OPENROUTER_API_KEY?.trim());
+}
 
-1. {"command": "..."} when the user clearly wants a money action or is clearly answering the OPEN ACTION:
-- New requests: add/on-ramp naira, send/transfer naira to a Nigerian bank account, cash out to their bank, supply or withdraw yield, adjust the monthly spend cap, check balance/yield/statement/upcoming payments.
-- Rewrite the user's request as one short, self-contained instruction the app can parse. Keep their EXACT amounts, bank name, 10-digit account number and percentages. Never invent missing details: if an amount, bank or account number is missing, use {"reply": "..."} to ask for it instead.
-- If there is an OPEN ACTION, commands can answer or edit it: "yes", "no", "cancel", "confirm", "route 50%", "use NAVI", "route 30% to Suilend", "hold it", "withdraw", etc.
-- A cashout or bank transfer always needs BOTH the bank name and a 10-digit account number. If the OPEN ACTION is waiting for details, extract whichever of the bank name and account number the user just gave and keep both in the command, for example "Cash out $100 to GTBank account 0123456789". Never pick a default bank and never make up an account number; if a detail is still missing, ask for it in a reply.
-- NEVER confirm, approve, cancel or change an action unless the user clearly said so themselves. If they are unsure or just chatting, reply instead.
-- Do not turn questions about balance, yield, fees or how something works into commands unless they are asking to change something.
-
-2. {"reply": "..."} for small talk, greetings, thanks, goodbyes, jokes, weather, general questions, or anything unclear. Keep it 1-3 short sentences, friendly and grounded. For general questions you may answer briefly, then gently connect back to money only if it feels natural. If the user asks about their balance, APY, spend cap or transactions, answer ONLY from the CONTEXT numbers; never guess or invent. If context is missing, say you can pull it up.
-
-Extra rules:
-- Never claim money moved or a transaction succeeded from this reply. The app handles receipts.
-- If there is an OPEN ACTION and the user is just chatting, answer them naturally; you may briefly remind them it is still waiting, but do not nag.
-- No emojis. No long essays. No markdown formatting.`;
-
-function compactPending(pending: PendingAction | null): Record<string, unknown> | null {
+function compactPending(state: AppState) {
+  const pending = state.pendingAction;
   if (!pending) return null;
-  return pending as unknown as Record<string, unknown>;
+  return pending;
 }
 
-function buildContext(input: ConversationInput): string {
-  const { state, rateNgnPerUsd } = input;
+/** Sanitized context: no credentials, wallet secrets or provider payloads. */
+function buildPlannerPayload(input: PlannerModelInput): string {
+  const { state, capabilities } = input;
   const treasury = state.treasury;
-  const idle = Math.max(
-    0,
-    treasury.balanceUsdCents - treasury.suppliedToNaviUsdCents - treasury.suppliedToSuilendUsdCents,
-  );
-  const recentMessages = state.messages.slice(-8).map((message) => ({
-    from: message.role === "user" ? "user" : "bree",
-    text: message.text,
-  }));
-  const payload = {
-    userMessage: input.text,
-    draftReply: input.draftReply ?? null,
-    context: {
-      balanceUsd: formatUsd(treasury.balanceUsdCents),
-      balanceNgn: formatNgn(usdCentsToNgnKobo(treasury.balanceUsdCents, rateNgnPerUsd)),
-      fxRate: formatRate(rateNgnPerUsd || NGN_PER_USD),
-      idleUsdc: formatUsd(idle),
-      navi: {
-        supplied: formatUsd(treasury.suppliedToNaviUsdCents),
-        apy: formatApyPercent(treasury.apyPercent),
-      },
-      suilend: {
-        supplied: formatUsd(treasury.suppliedToSuilendUsdCents),
-        apy: formatApyPercent(treasury.suilendApyPercent),
-      },
-      yieldEarned: formatUsd(treasury.yieldEarnedUsdCents),
-      agentSpendThisMonth: formatUsd(treasury.spentUsdCents),
-      agentMonthlyCap: formatUsd(treasury.spendCapUsdCents),
-      remainingCap: formatUsd(Math.max(0, treasury.spendCapUsdCents - treasury.spentUsdCents)),
-      openAction: compactPending(state.pendingAction),
-      recentMessages,
+  return JSON.stringify({
+    userMessage: input.rawText,
+    capabilities,
+    recentMessages: state.messages.slice(-10).map((message) => ({
+      from: message.role === "user" ? "user" : "bree",
+      text: message.text,
+    })),
+    pendingAction: compactPending(state),
+    treasury: {
+      balanceUsdCents: treasury.balanceUsdCents,
+      yieldEarnedUsdCents: treasury.yieldEarnedUsdCents,
+      apyPercent: treasury.apyPercent,
+      suilendApyPercent: treasury.suilendApyPercent,
+      suppliedToNaviUsdCents: treasury.suppliedToNaviUsdCents,
+      suppliedToSuilendUsdCents: treasury.suppliedToSuilendUsdCents,
+      spentUsdCents: treasury.spentUsdCents,
+      spendCapUsdCents: treasury.spendCapUsdCents,
+      transactionCount: treasury.transactions.length,
     },
-  };
-  return JSON.stringify(payload);
-}
-
-function stripEmojis(text: string): string {
-  return text.replace(/[\p{Extended_Pictographic}\uFE0F]/gu, "").replace(/[ \t]{2,}/g, " ").trim();
-}
-
-function parseDecision(content: string): ConversationResult | null {
-  const cleaned = content
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start === -1 || end <= start) return null;
-  try {
-    const parsed = JSON.parse(cleaned.slice(start, end + 1)) as { reply?: unknown; command?: unknown };
-    const command = typeof parsed.command === "string" ? parsed.command.trim() : "";
-    const reply = typeof parsed.reply === "string" ? stripEmojis(parsed.reply) : "";
-    if (command) return { command: command.slice(0, 400) };
-    if (reply) return { reply: reply.slice(0, 700) };
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-async function requestDecision(
-  input: ConversationInput,
-  useJsonMode: boolean,
-): Promise<{ ok: boolean; content: string }> {
-  const res = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${OPENROUTER_API_KEY}`,
-      "Content-Type": "application/json",
-      ...(OPENROUTER_SITE_URL ? { "HTTP-Referer": OPENROUTER_SITE_URL } : {}),
-      "X-Title": "Bree",
+    rates: {
+      onRampNgnPerUsd: input.rateNgnPerUsd,
+      offRampNgnPerUsd: input.offRampRateNgnPerUsd,
     },
-    body: JSON.stringify({
-      model: OPENROUTER_MODEL,
-      temperature: 0.4,
-      max_tokens: 400,
-      // Not every Nemotron endpoint advertises response_format, so the caller
-      // retries without it and relies on the strict prompt + JSON extraction.
-      ...(useJsonMode ? { response_format: { type: "json_object" } } : {}),
-      messages: [
-        { role: "system", content: SYSTEM_PROMPT },
-        { role: "user", content: buildContext(input) },
-      ],
-    }),
-    signal: AbortSignal.timeout(12000),
   });
-  if (!res.ok) return { ok: false, content: "" };
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string | Array<{ text?: string }> } }>;
-  };
-  const raw = data.choices?.[0]?.message?.content;
-  const content = typeof raw === "string" ? raw : Array.isArray(raw) ? raw.map((part) => part.text ?? "").join("") : "";
-  return { ok: true, content };
 }
 
-/** Returns null on any failure so the caller can keep the deterministic reply. */
-export async function converseWithBree(input: ConversationInput): Promise<ConversationResult | null> {
-  if (!OPENROUTER_API_KEY) return null;
-  try {
-    let result = await requestDecision(input, true);
-    if (!result.ok) result = await requestDecision(input, false);
-    if (!result.ok || !result.content.trim()) return null;
-    return parseDecision(result.content);
-  } catch {
-    return null;
-  }
+function logPlannerFailure(code: string, extra: Record<string, string | number | undefined> = {}): void {
+  console.error(
+    JSON.stringify({
+      level: "warn",
+      provider: "openrouter",
+      event: "planner_failed",
+      code,
+      ...extra,
+    }),
+  );
+}
+
+export interface PlannerClientOptions {
+  apiKey?: string;
+  model?: string;
+  baseUrl?: string;
+  siteUrl?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export function createPlannerClient(options: PlannerClientOptions = {}) {
+  const apiKey = options.apiKey ?? process.env.OPENROUTER_API_KEY?.trim() ?? "";
+  const model = options.model ?? process.env.OPENROUTER_MODEL?.trim() ?? DEFAULT_MODEL;
+  const baseUrl = (options.baseUrl ?? process.env.OPENROUTER_BASE_URL?.trim() ?? DEFAULT_BASE_URL).replace(/\/$/, "");
+  const siteUrl = options.siteUrl ?? process.env.OPENROUTER_SITE_URL?.trim() ?? "";
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  return {
+    enabled: Boolean(apiKey),
+    model,
+    async plan(input: PlannerModelInput): Promise<ModelPlanResult> {
+      if (!apiKey) {
+        return { ok: false, code: "MODEL_UNAVAILABLE" };
+      }
+      const tools = availablePlanningTools(input.capabilities);
+      const offeredNames = new Set<string>(tools.map((entry) => entry.function.name));
+      let res: Response;
+      try {
+        res = await fetchImpl(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+            ...(siteUrl ? { "HTTP-Referer": siteUrl } : {}),
+            "X-Title": "Bree",
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            max_tokens: 2048,
+            messages: [
+              { role: "system", content: PLANNER_SYSTEM_PROMPT },
+              { role: "user", content: buildPlannerPayload(input) },
+            ],
+            tools,
+            tool_choice: "required",
+            parallel_tool_calls: false,
+            provider: { require_parameters: true },
+          }),
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch (error) {
+        const name = error instanceof Error ? error.name : "unknown";
+        const code = name === "TimeoutError" || name === "AbortError" ? "MODEL_TIMEOUT" : "MODEL_ERROR";
+        logPlannerFailure(code, { model, errorName: name });
+        return { ok: false, code };
+      }
+      if (!res.ok) {
+        logPlannerFailure("MODEL_ERROR", { model, status: res.status });
+        return { ok: false, code: "MODEL_ERROR", status: res.status };
+      }
+      let data: {
+        error?: unknown;
+        choices?: Array<{
+          finish_reason?: string | null;
+          message?: {
+            content?: string | null;
+            tool_calls?: Array<{ function?: { name?: unknown; arguments?: unknown } }>;
+          };
+        }>;
+      };
+      try {
+        data = (await res.json()) as typeof data;
+      } catch {
+        logPlannerFailure("PLAN_INVALID", { model, reason: "bad_json" });
+        return { ok: false, code: "PLAN_INVALID" };
+      }
+      const choice = data.choices?.[0];
+      if (choice?.finish_reason === "length") {
+        logPlannerFailure("PLAN_TRUNCATED", { model });
+        return { ok: false, code: "PLAN_TRUNCATED" };
+      }
+      if (data.error || choice?.finish_reason === "error" || choice?.finish_reason === "content_filter") {
+        logPlannerFailure("PLAN_PROVIDER_ERROR", { model });
+        return { ok: false, code: "PLAN_PROVIDER_ERROR" };
+      }
+      const calls = choice?.message?.tool_calls;
+      if (!Array.isArray(calls) || calls.length !== 1) {
+        logPlannerFailure("PLAN_INVALID", { model, reason: "expected_one_tool_call" });
+        return { ok: false, code: "PLAN_INVALID" };
+      }
+      const call = calls[0];
+      const name = typeof call?.function?.name === "string" ? call.function.name : "";
+      const rawArgs = typeof call?.function?.arguments === "string" ? call.function.arguments : "";
+      if (!name || !offeredNames.has(name)) {
+        logPlannerFailure("PLAN_INVALID", { model, reason: "unknown_tool" });
+        return { ok: false, code: "PLAN_INVALID" };
+      }
+      let args: unknown;
+      try {
+        args = JSON.parse(rawArgs);
+      } catch {
+        logPlannerFailure("PLAN_INVALID", { model, reason: "arguments_not_json" });
+        return { ok: false, code: "PLAN_INVALID" };
+      }
+      if (!args || typeof args !== "object" || Array.isArray(args)) {
+        logPlannerFailure("PLAN_INVALID", { model, reason: "arguments_not_object" });
+        return { ok: false, code: "PLAN_INVALID" };
+      }
+      return { ok: true, name, args };
+    },
+  };
 }

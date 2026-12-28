@@ -97,12 +97,21 @@ async function resolveLiveAccount(
       message?: string;
       data?: { account_name?: string; account_number?: string; bank_id?: number };
     };
-    if (!res.ok || !payload.status || !payload.data?.account_name) {
-      const detail = payload.message ? ` ${payload.message}` : "";
-      return {
-        error: `I couldn't resolve account ${accountNumber} at ${matched.name ?? bank.name}.${detail} Double-check the number and bank, then try again.`,
-      };
-    }
+          if (!res.ok || !payload.status || !payload.data?.account_name) {
+        console.error(
+          JSON.stringify({
+            level: "warn",
+            provider: "paystack",
+            event: "account_resolve_failed",
+            status: res.status,
+            accountNumber,
+            bankCode: matched.code,
+          }),
+        );
+        return {
+          error: `I couldn't resolve account ${accountNumber} at ${matched.name ?? bank.name}. Double-check the number and bank, then try again.`,
+        };
+      }
     return {
       bankName: matched.name ?? bank.name,
       bankCode: matched.code,

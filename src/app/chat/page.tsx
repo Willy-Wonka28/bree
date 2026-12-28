@@ -99,6 +99,29 @@ function UserBubble({ text }: { text: string }) {
   );
 }
 
+function AgentMessageText({ text }: { text: string }) {
+  const parts = text.split(/(https:\/\/[^\s]+)/g);
+  return (
+    <>
+      {parts.map((part, index) =>
+        /^https:\/\//.test(part) ? (
+          <a
+            key={index}
+            href={part}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="break-all text-bree-blue-soft underline underline-offset-2"
+          >
+            {part}
+          </a>
+        ) : (
+          <Fragment key={index}>{part}</Fragment>
+        ),
+      )}
+    </>
+  );
+}
+
 function AgentBubble({ text, kind }: { text: string; kind?: MessageKind }) {
   const isReceipt = kind === "receipt";
   return (
@@ -111,7 +134,7 @@ function AgentBubble({ text, kind }: { text: string; kind?: MessageKind }) {
       ) : null}
       <p className="whitespace-pre-line text-pretty font-body text-body-md text-on-surface-glass">
         <span className="sr-only">Bree said: </span>
-        {text}
+        <AgentMessageText text={text} />
       </p>
     </article>
   );
