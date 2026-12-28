@@ -25,8 +25,9 @@ function clipWalletAddress(address: string): string {
 
 export default function ActivityPage() {
   const { isReady, isAuthenticated } = useRequireAuth();
-  const { state, walletAddress } = useBree();
+  const { state, walletAddress, syncYield } = useBree();
   const treasury = state.treasury;
+  const yieldSyncedRef = useRef(false);
 
   const [downloaded, setDownloaded] = useState(false);
   const downloadedTimer = useRef<number | null>(null);
@@ -40,6 +41,13 @@ export default function ActivityPage() {
     },
     [],
   );
+
+  // Live mode: check the wallet's on-chain NAVI/Suilend positions once when Activity opens.
+  useEffect(() => {
+    if (!isReady || !isAuthenticated || yieldSyncedRef.current) return;
+    yieldSyncedRef.current = true;
+    void syncYield();
+  }, [isReady, isAuthenticated, syncYield]);
 
   const handleCopyWallet = async () => {
     if (!walletAddress) return;

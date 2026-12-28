@@ -2,7 +2,8 @@ import "server-only";
 import { getJsonRpcFullnodeUrl, SuiJsonRpcClient } from "@mysten/sui/jsonRpc";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Transaction } from "@mysten/sui/transactions";
-import { depositCoinPTB, withdrawCoinPTB } from "@naviprotocol/lending";
+import { normalizeStructTag } from "@mysten/sui/utils";
+import { depositCoinPTB, getLendingPositions, withdrawCoinPTB } from "@naviprotocol/lending";
 import { LENDING_MARKET_ID, LENDING_MARKET_TYPE, SuilendClient } from "@suilend/sdk";
 import { DEMO_APY_PERCENT, DEMO_SUILEND_APY_PERCENT } from "@/lib/fixtures";
 import { getBreeMode } from "@/lib/mode";
@@ -167,4 +168,93 @@ export async function buildYieldTxBase64(params: {
 
   const bytes = await tx.build({ client: rpc });
   return Buffer.from(bytes).toString("base64");
+}
+
+const SUILEND_DECIMAL_TO_CENTS = BigInt("10000000000000000");
+
+export interface OnchainYieldPositions {
+  /** Current USDC supplied to NAVI, USD cents. Null when the chain check failed. */
+  naviUsdCents: number | null;
+  /** Current USDC supplied to Suilend, USD cents. Null when the chain check failed. */
+  suilendUsdCents: number | null;
+}
+
+function sameCoinType(left: string | undefined, right: string): boolean {
+  if (!left) return false;
+  try {
+    return normalizeStructTag(left) === normalizeStructTag(right);
+  } catch {
+    return left.toLowerCase() === right.toLowerCase();
+  }
+}
+
+function usdStringToCents(value: string | undefined): number | null {
+  if (!value) return null;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || amount < 0) return null;
+  return Math.round(amount * 100);
+}
+
+/** Reads the wallet's current NAVI USDC supply position from the chain. */
+async function readNaviSuppliedUsdCents(ownerAddress: string): Promise<number | null> {
+  try {
+    const positions = await getLendingPositions(ownerAddress, { disableCache: true });
+    let totalCents = 0;
+    for (const position of positions) {
+      const supply =
+        position.type === "navi-lending-supply"
+          ? position["navi-lending-supply"]
+          : position.type === "navi-lending-emode-supply"
+            ? position["navi-lending-emode-supply"]
+            : undefined;
+      if (!supply) continue;
+      const coinType = supply.token?.coinType ?? supply.pool?.coinType;
+      if (!sameCoinType(coinType, SUI_USDC_COIN_TYPE)) continue;
+      const cents = usdStringToCents(supply.valueUSD);
+      if (cents !== null) totalCents += cents;
+    }
+    return totalCents;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the wallet's current Suilend USDC deposits from the chain. */
+async function readSuilendSuppliedUsdCents(ownerAddress: string): Promise<number | null> {
+  try {
+    const grpc = new SuiGrpcClient({ baseUrl: SUI_GRPC_URL, network: "mainnet" });
+    const caps = await SuilendClient.getObligationOwnerCaps(ownerAddress, [LENDING_MARKET_TYPE], grpc);
+    if (caps.length === 0) return 0;
+    const obligations = await SuilendClient.getObligations(
+      caps.map((cap) => cap.obligationId),
+      [LENDING_MARKET_TYPE],
+      grpc,
+    );
+    let totalCents = 0;
+    for (const obligation of obligations) {
+      for (const deposit of obligation.deposits) {
+        const coinType = typeof deposit.coinType === "string" ? deposit.coinType : undefined;
+        if (!sameCoinType(coinType, SUI_USDC_COIN_TYPE)) continue;
+        const rawValue = deposit.marketValue?.value;
+        if (rawValue === undefined || rawValue === null) continue;
+        const cents = Number(BigInt(rawValue.toString()) / SUILEND_DECIMAL_TO_CENTS);
+        if (Number.isFinite(cents) && cents > 0) totalCents += cents;
+      }
+    }
+    return totalCents;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * On-chain snapshot of the wallet's USDC positions in Bree's yield venues.
+ * Each protocol is read independently so one failed source never zeroes the other.
+ */
+export async function getOnchainYieldPositions(ownerAddress: string): Promise<OnchainYieldPositions> {
+  const [naviUsdCents, suilendUsdCents] = await Promise.all([
+    readNaviSuppliedUsdCents(ownerAddress),
+    readSuilendSuppliedUsdCents(ownerAddress),
+  ]);
+  return { naviUsdCents, suilendUsdCents };
 }

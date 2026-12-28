@@ -30,6 +30,8 @@ interface BreeContextValue {
   sendMessage: (text: string) => void;
   /** Tap a quick-reply button on a pending action. Ignored if stale or busy. */
   chooseAction: (actionId: string, choice: ActionChoice) => void;
+  /** Live mode only: check NAVI/Suilend positions on-chain and apply any new yield. */
+  syncYield: () => Promise<void>;
 }
 
 const BreeContext = createContext<BreeContextValue | null>(null);
@@ -51,6 +53,7 @@ export function BreeProvider({ children }: { children: ReactNode }) {
   const [isTyping, setIsTyping] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
+  const syncAppliedRef = useRef(false);
 
   const stateRef = useRef(state);
   useEffect(() => {
@@ -71,7 +74,7 @@ export function BreeProvider({ children }: { children: ReactNode }) {
         if (!res.ok) return;
         const data = (await res.json()) as { state?: AppState; walletAddress?: string | null };
         if (!active) return;
-        if (data.state) {
+        if (data.state && !syncAppliedRef.current) {
           dispatch({ type: "REPLACE", state: data.state });
         }
         setWalletAddress(typeof data.walletAddress === "string" && data.walletAddress ? data.walletAddress : null);
@@ -92,6 +95,7 @@ export function BreeProvider({ children }: { children: ReactNode }) {
       setIsTyping(false);
       setNotice(null);
       setWalletAddress(null);
+      syncAppliedRef.current = false;
       dispatch({
         type: "REPLACE",
         state: createInitialState(getBreeMode() === "demo" ? "demo" : "live"),
@@ -192,9 +196,25 @@ export function BreeProvider({ children }: { children: ReactNode }) {
     [applyChatResponse, postChat],
   );
 
+  const syncYield = useCallback(async () => {
+    if (!isAuthenticated || getBreeMode() !== "live") return;
+    try {
+      const headers = await getAuthHeaders();
+      const res = await fetch("/api/yield/sync", { method: "POST", headers });
+      if (!res.ok) return;
+      const data = (await res.json()) as { state?: AppState };
+      if (data.state) {
+        syncAppliedRef.current = true;
+        dispatch({ type: "REPLACE", state: data.state });
+      }
+    } catch {
+      // Keep the current ledger if the live on-chain check is unavailable.
+    }
+  }, [isAuthenticated, getAuthHeaders]);
+
   const value = useMemo<BreeContextValue>(
-    () => ({ state, walletAddress, isTyping, notice, sendMessage, chooseAction }),
-    [state, walletAddress, isTyping, notice, sendMessage, chooseAction],
+    () => ({ state, walletAddress, isTyping, notice, sendMessage, chooseAction, syncYield }),
+    [state, walletAddress, isTyping, notice, sendMessage, chooseAction, syncYield],
   );
 
   return <BreeContext.Provider value={value}>{children}</BreeContext.Provider>;

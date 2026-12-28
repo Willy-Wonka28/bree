@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Radio_Canada_Big, Red_Hat_Display, Spline_Sans_Mono } from "next/font/google";
 import { AuroraBackground } from "@/components/AuroraBackground";
+import { PwaSplash } from "@/components/PwaSplash";
 import { Providers } from "@/components/providers/Providers";
 import "./globals.css";
 
@@ -29,6 +30,13 @@ export const metadata: Metadata = {
   title: "Bree | Your personal DeFi buddy",
   description:
     "Bree turns idle naira into yield-earning dollars on Sui, and cashes out to any Nigerian bank when you ask.",
+  icons: {
+    icon: [
+      { url: "/favicon-32x32.png", sizes: "32x32", type: "image/png" },
+      { url: "/favicon-16x16.png", sizes: "16x16", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
 };
 
 export const viewport: Viewport = {
@@ -45,6 +53,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="h-dvh overflow-hidden bg-abyss-void font-body text-on-surface-glass">
         <AuroraBackground />
         <Providers>{children}</Providers>
+        <PwaSplash />
       </body>
     </html>
   );
