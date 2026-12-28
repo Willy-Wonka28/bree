@@ -251,6 +251,18 @@ export function normaliseTranscript(raw: string): string {
 }
 
 /** Extracts the first naira and dollar amounts from free text. */
+/**
+ * Fallback for an on-ramp amount typed without a currency marker ("add 20,000")
+ * or when punctuation prevented the strict currency regex from matching.
+ */
+function parseBareNairaAmount(text: string): number | null {
+  const match = new RegExp(String.raw`\b${NUM}\b`, "i").exec(text);
+  if (!match) return null;
+  const value = toMajor(match);
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return Math.round(value * 100);
+}
+
 export function parseMoneyMentions(rawText: string): MoneyMentions {
   const text = normaliseSpokenMoney(normaliseSpokenDigits(rawText));
   const mentions: MoneyMentions = {};
@@ -1185,7 +1197,16 @@ export function planAgentReply(
 
   // 6. On-ramp quotes (NGN via PajCash -> USDC on Sui) with two-part yield opt-in.
   if (ON_INTENT_RE.test(text) || (/\bmove\b/i.test(text) && mentions.ngnKobo !== undefined)) {
-    const ngn = mentions.ngnKobo;
+    const parsedNgn = mentions.ngnKobo;
+    // If the currency regex missed or returned zero but the message still
+    // contains a positive number ("add about 20,000"), treat that number as
+    // naira when no dollar amount was given.
+    const ngn =
+      parsedNgn !== undefined && parsedNgn > 0
+        ? parsedNgn
+        : mentions.usdCents === undefined
+          ? parseBareNairaAmount(text) ?? parsedNgn
+          : parsedNgn;
     if (ngn === undefined) {
       return {
         messages: [

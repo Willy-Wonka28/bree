@@ -273,6 +273,12 @@ describe("on-ramp flow with two-part yield opt-in", () => {
       "On-ramp quote: ₦20,000 converts to $12.50 USDC at ₦1,600/$ through PajCash. Do you want me to automatically route your USDC into a yield protocol?",
     );
     expect(state.pendingAction).toMatchObject({ kind: "onramp", ngnKobo: 2_000_000 });
+
+    const bare = send(createInitialState(), "I want to add 20,000");
+    expect(lastMessage(bare).text).toBe(
+      "On-ramp quote: ₦20,000 converts to $12.50 USDC at ₦1,600/$ through PajCash. Do you want me to automatically route your USDC into a yield protocol?",
+    );
+    expect(bare.pendingAction).toMatchObject({ kind: "onramp", ngnKobo: 2_000_000 });
   });
 
   it("asks for an amount and enforces the minimum and floor rounding", () => {
