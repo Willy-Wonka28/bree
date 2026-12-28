@@ -23,6 +23,8 @@ interface BreeContextValue {
   state: AppState;
   /** Server-derived Sui wallet address for the signed-in user, when custody is configured. */
   walletAddress: string | null;
+  /** Live PajCash off-ramp rate (NGN per USD) in live mode; null in demo or when unavailable. */
+  offRampRate: number | null;
   isTyping: boolean;
   /** Latest out-of-band server notice (for example PajCash settlement details). */
   notice: string | null;
@@ -53,6 +55,7 @@ export function BreeProvider({ children }: { children: ReactNode }) {
   const [isTyping, setIsTyping] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
+  const [offRampRate, setOffRampRate] = useState<number | null>(null);
   const syncAppliedRef = useRef(false);
 
   const stateRef = useRef(state);
@@ -72,12 +75,21 @@ export function BreeProvider({ children }: { children: ReactNode }) {
         const headers = await getAuthHeaders();
         const res = await fetch("/api/state", { headers });
         if (!res.ok) return;
-        const data = (await res.json()) as { state?: AppState; walletAddress?: string | null };
+        const data = (await res.json()) as {
+          state?: AppState;
+          walletAddress?: string | null;
+          offRampRate?: number | null;
+        };
         if (!active) return;
         if (data.state && !syncAppliedRef.current) {
           dispatch({ type: "REPLACE", state: data.state });
         }
         setWalletAddress(typeof data.walletAddress === "string" && data.walletAddress ? data.walletAddress : null);
+        setOffRampRate(
+          typeof data.offRampRate === "number" && Number.isFinite(data.offRampRate) && data.offRampRate > 0
+            ? data.offRampRate
+            : null,
+        );
       } catch {
         // Keep current state if offline
       }
@@ -95,6 +107,7 @@ export function BreeProvider({ children }: { children: ReactNode }) {
       setIsTyping(false);
       setNotice(null);
       setWalletAddress(null);
+      setOffRampRate(null);
       syncAppliedRef.current = false;
       dispatch({
         type: "REPLACE",
@@ -213,8 +226,8 @@ export function BreeProvider({ children }: { children: ReactNode }) {
   }, [isAuthenticated, getAuthHeaders]);
 
   const value = useMemo<BreeContextValue>(
-    () => ({ state, walletAddress, isTyping, notice, sendMessage, chooseAction, syncYield }),
-    [state, walletAddress, isTyping, notice, sendMessage, chooseAction, syncYield],
+    () => ({ state, walletAddress, offRampRate, isTyping, notice, sendMessage, chooseAction, syncYield }),
+    [state, walletAddress, offRampRate, isTyping, notice, sendMessage, chooseAction, syncYield],
   );
 
   return <BreeContext.Provider value={value}>{children}</BreeContext.Provider>;

@@ -118,19 +118,51 @@ function AgentBubble({ text, kind }: { text: string; kind?: MessageKind }) {
   );
 }
 
+const TYPING_VERB_INTERVAL_MS = 3600;
+const TYPING_VERB_FADE_MS = 250;
+
 function TypingBubble() {
   const [tick, setTick] = useState(0);
+  const verb = loadingVerbFor(tick);
+  const [previousVerb, setPreviousVerb] = useState<string | null>(null);
+  const previousVerbRef = useRef(verb);
+
   useEffect(() => {
-    const timer = window.setInterval(() => setTick((value) => value + 1), 1100);
+    const timer = window.setInterval(() => setTick((value) => value + 1), TYPING_VERB_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    if (previousVerbRef.current === verb) return;
+    setPreviousVerb(previousVerbRef.current);
+    previousVerbRef.current = verb;
+    const timer = window.setTimeout(() => setPreviousVerb(null), TYPING_VERB_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [verb]);
+
   return (
     <div
       role="status"
       aria-live="polite"
       className="glass-panel inline-flex w-fit items-center gap-gutter-sm self-start rounded-xl px-gutter-lg py-gutter-md"
     >
-      <span className="font-body text-label-lg text-on-surface-glass">{loadingVerbFor(tick)}</span>
+      <span className="relative inline-grid items-center">
+        {previousVerb ? (
+          <span
+            key={`previous-${previousVerb}`}
+            aria-hidden="true"
+            className="typing-verb-out col-start-1 row-start-1 font-body text-label-lg text-on-surface-glass"
+          >
+            {previousVerb}
+          </span>
+        ) : null}
+        <span
+          key={`current-${verb}`}
+          className={`col-start-1 row-start-1 font-body text-label-lg text-on-surface-glass ${previousVerb ? "typing-verb-in" : ""}`}
+        >
+          {verb}
+        </span>
+      </span>
       <span aria-hidden="true" className="inline-flex items-center gap-1.5">
         {[0, 1, 2].map((dot) => (
           <span key={dot} className="typing-dot h-1.5 w-1.5 rounded-full bg-white/85" />
@@ -197,7 +229,8 @@ export default function ChatPage() {
   const nowSeconds = useNowSeconds();
   const now = nowSeconds === null ? null : new Date(nowSeconds * 1000);
 
-  // Activity quick actions arrive as /chat?prompt=... and auto-send once signed in.
+  // Activity quick actions arrive as /chat?prompt=... and prefill the composer
+  // once signed in, so the user can review and edit before sending.
   useEffect(() => {
     if (!isReady || !isAuthenticated || promptHandledRef.current) return;
     promptHandledRef.current = true;
@@ -218,9 +251,10 @@ export default function ChatPage() {
     const text = prompt?.trim();
     if (text) {
       setComposerNotice(null);
-      sendMessage(text);
+      setDraft(text);
+      window.requestAnimationFrame(() => inputRef.current?.focus());
     }
-  }, [isReady, isAuthenticated, router, sendMessage]);
+  }, [isReady, isAuthenticated, router]);
 
   const groups = useMemo(() => groupByDay(state.messages), [state.messages]);
 

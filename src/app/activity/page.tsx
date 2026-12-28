@@ -8,7 +8,7 @@ import { Icon } from "@/components/ui/Icon";
 import { TopBar } from "@/components/ui/TopBar";
 import { cn } from "@/lib/cn";
 import { buildStatementCsv, statementFilename } from "@/lib/csv";
-import { formatApyPercent, formatNgn, formatUsd, usdCentsToNgnKobo } from "@/lib/money";
+import { formatApyPercent, formatNgn, formatUsd, NGN_PER_USD, usdCentsToNgnKobo } from "@/lib/money";
 import { getBreeMode } from "@/lib/mode";
 import { useRequireAuth } from "@/lib/use-require-auth";
 
@@ -25,7 +25,7 @@ function clipWalletAddress(address: string): string {
 
 export default function ActivityPage() {
   const { isReady, isAuthenticated } = useRequireAuth();
-  const { state, walletAddress, syncYield } = useBree();
+  const { state, walletAddress, offRampRate, syncYield } = useBree();
   const treasury = state.treasury;
   const yieldSyncedRef = useRef(false);
 
@@ -90,6 +90,8 @@ export default function ActivityPage() {
 
   const stepUpNote = `+${formatApyPercent(treasury.apyPercent)}`;
   const capHasCents = treasury.spendCapUsdCents % 100 !== 0;
+  // Demo mode keeps the fixed preview rate; live mode uses PajCash's off-ramp rate.
+  const ngnRate = getBreeMode() === "demo" ? NGN_PER_USD : offRampRate ?? NGN_PER_USD;
 
   return (
     <div className="relative z-10 flex h-dvh flex-col overflow-hidden">
@@ -164,7 +166,7 @@ export default function ActivityPage() {
                   </h1>
                   <div className="mt-gutter-sm inline-flex items-center rounded-full glass-subpanel px-gutter-md py-gutter-xs">
                     <span className="font-body text-label-md tabular-nums text-dark-on-surface-variant">
-                      {formatNgn(usdCentsToNgnKobo(treasury.balanceUsdCents))}
+                      {formatNgn(usdCentsToNgnKobo(treasury.balanceUsdCents, ngnRate))}
                     </span>
                   </div>
                 </div>
