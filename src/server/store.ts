@@ -162,12 +162,23 @@ function migrateState(state: AppState): { state: AppState; changed: boolean } {
       (message, index) =>
         message.id === SEED_MESSAGES[index].id && message.text === SEED_MESSAGES[index].text,
     );
-  if (seedsMatch) return { state, changed: false };
+  const base = seedsMatch
+    ? state.messages
+    : [
+        ...SEED_MESSAGES.map((message) => ({ ...message })),
+        ...state.messages.filter((message) => message.kind !== "seed"),
+      ];
 
-  const messages = [
-    ...SEED_MESSAGES.map((message) => ({ ...message })),
-    ...state.messages.filter((message) => message.kind !== "seed"),
-  ];
+  // The seed greeting ships with a fixed placeholder time (Dec 25). Date it
+  // when this user's chat started: their first message, or now.
+  const firstReal = base.find((message) => message.kind !== "seed");
+  let restamped = false;
+  const messages = base.map((message) => {
+    if (message.kind !== "seed" || !SEED_MESSAGES.some((seed) => seed.at === message.at)) return message;
+    restamped = true;
+    return { ...message, at: firstReal?.at ?? new Date().toISOString() };
+  });
+  if (seedsMatch && !restamped) return { state, changed: false };
   return { state: { ...state, messages }, changed: true };
 }
 

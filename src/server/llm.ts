@@ -126,17 +126,24 @@ export function createPlannerClient(options: PlannerClientOptions = {}) {
           body: JSON.stringify({
             model,
             temperature: 0.1,
-            max_tokens: 2048,
+            // Nemotron 3 Ultra reasons before it calls a tool, and reasoning
+            // counts against max_tokens, so 2048 could cut the call off.
+            max_tokens: 8192,
             messages: [
               { role: "system", content: PLANNER_SYSTEM_PROMPT },
               { role: "user", content: buildPlannerPayload(input) },
             ],
             tools,
             tool_choice: "required",
-            parallel_tool_calls: false,
+            // require_parameters routes only to providers that support every
+            // parameter above. Nemotron 3 Ultra's only provider (Nvidia) lists:
+            // reasoning, include_reasoning, temperature, max_tokens, seed, top_p,
+            // tools, tool_choice, reasoning_effort. It does not list
+            // parallel_tool_calls, so sending it here makes OpenRouter return 404.
+            // Exactly one tool call is still enforced below.
             provider: { require_parameters: true },
           }),
-          signal: AbortSignal.timeout(30_000),
+          signal: AbortSignal.timeout(60_000),
         });
       } catch (error) {
         const name = error instanceof Error ? error.name : "unknown";
@@ -145,7 +152,9 @@ export function createPlannerClient(options: PlannerClientOptions = {}) {
         return { ok: false, code };
       }
       if (!res.ok) {
-        logPlannerFailure("MODEL_ERROR", { model, status: res.status });
+        // OpenRouter's error text says why (bad model id, no provider, rate limit).
+        const providerError = (await res.text().catch(() => "")).slice(0, 300);
+        logPlannerFailure("MODEL_ERROR", { model, status: res.status, providerError });
         return { ok: false, code: "MODEL_ERROR", status: res.status };
       }
       let data: {
@@ -170,17 +179,28 @@ export function createPlannerClient(options: PlannerClientOptions = {}) {
         return { ok: false, code: "PLAN_TRUNCATED" };
       }
       if (data.error || choice?.finish_reason === "error" || choice?.finish_reason === "content_filter") {
-        logPlannerFailure("PLAN_PROVIDER_ERROR", { model });
+        logPlannerFailure("PLAN_PROVIDER_ERROR", {
+          model,
+          providerError: JSON.stringify(data.error ?? choice?.finish_reason ?? "").slice(0, 300),
+        });
         return { ok: false, code: "PLAN_PROVIDER_ERROR" };
       }
       const calls = choice?.message?.tool_calls;
       if (!Array.isArray(calls) || calls.length !== 1) {
-        logPlannerFailure("PLAN_INVALID", { model, reason: "expected_one_tool_call" });
+        logPlannerFailure("PLAN_INVALID", {
+          model,
+          reason: "expected_one_tool_call",
+          toolCalls: Array.isArray(calls) ? calls.length : 0,
+          finishReason: choice?.finish_reason ?? undefined,
+        });
         return { ok: false, code: "PLAN_INVALID" };
       }
       const call = calls[0];
       const name = typeof call?.function?.name === "string" ? call.function.name : "";
-      const rawArgs = typeof call?.function?.arguments === "string" ? call.function.arguments : "";
+      // Some providers return arguments as an object instead of a JSON string.
+      const argsValue = call?.function?.arguments;
+      const rawArgs =
+        typeof argsValue === "string" ? argsValue : argsValue && typeof argsValue === "object" ? JSON.stringify(argsValue) : "";
       if (!name || !offeredNames.has(name)) {
         logPlannerFailure("PLAN_INVALID", { model, reason: "unknown_tool" });
         return { ok: false, code: "PLAN_INVALID" };
