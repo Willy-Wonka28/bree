@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { breeReducer, continuePending } from "@/lib/agent";
+import { appendAgentMessage, breeReducer, continuePending } from "@/lib/agent";
 import { formatNgn, formatUsd } from "@/lib/money";
 import { getBreeMode } from "@/lib/mode";
 import type {
@@ -238,7 +238,74 @@ async function verifiedPajExternalId(state: AppState): Promise<string> {
   return kyc.externalUserId;
 }
 
+/**
+ * One short, backend-written line Bree sends before slow work, so the user sees
+ * her pick up the request instead of a long silent wait. It is built only from
+ * the validated plan or the committed action, never from model text.
+ */
+function progressForPlan(plan: PlannerPlan): string | null {
+  const amount =
+    "amount" in plan && plan.amount
+      ? plan.amount.currency === "NGN"
+        ? formatNgn(plan.amount.minorUnits)
+        : formatUsd(plan.amount.minorUnits)
+      : "";
+  switch (plan.action) {
+    case "add_funds":
+      return `Got it, ${amount}. Putting your quote together.`;
+    case "send_to_bank":
+      return `Got it, ${amount}. Looking up that account now.`;
+    case "cash_out":
+      return `Got it, ${amount}. Working out your cash-out quote.`;
+    case "supply_yield":
+    case "withdraw_yield":
+      return `Got it, ${amount}. Preparing your ${plan.protocol === "navi" ? "NAVI" : "Suilend"} move.`;
+    default:
+      return null;
+  }
+}
+
+function progressForCommit(kind: PendingAction["kind"]): string | null {
+  if (kind === "onramp") return "Confirmed. Opening your PajCash order now.";
+  if (kind === "offramp" || kind === "transfer") return "Confirmed. Sending it through PajCash now.";
+  if (kind === "supply" || kind === "withdraw") return "Confirmed. Submitting it on Sui now.";
+  return null;
+}
+
+/**
+ * With `Accept: application/x-ndjson` the route streams one JSON event per line:
+ * `{ type: "progress", text }` as Bree picks up the request, then one
+ * `{ type: "result", status, body }`. Without it, it answers with plain JSON.
+ */
 export async function POST(request: Request) {
+  if (!(request.headers.get("accept") ?? "").includes("application/x-ndjson")) {
+    return handleChat(request, () => {});
+  }
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (event: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      const sent = new Set<string>();
+      try {
+        const res = await handleChat(request, (text) => {
+          // A retried attempt can repeat a line; send each one once.
+          if (sent.has(text)) return;
+          sent.add(text);
+          send({ type: "progress", text });
+        });
+        send({ type: "result", status: res.status, body: await res.json() });
+      } catch {
+        send({ type: "result", status: 500, body: { error: "An error occurred. Please try again." } });
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" },
+  });
+}
+
+async function handleChat(request: Request, onProgress: (text: string) => void): Promise<Response> {
   try {
     const user = await authenticateRequest(request);
     const body = (await request.json().catch(() => ({}))) as ChatBody;
@@ -251,6 +318,11 @@ export async function POST(request: Request) {
     const attemptRequest = () =>
       withUserLock(user.userId, async () => {
         sideEffectStarted = false;
+        const startedAt = Date.now();
+        const timings: Record<string, number> = {};
+        const mark = (step: string) => {
+          timings[step] = Date.now() - startedAt;
+        };
         const now = new Date().toISOString();
         const mode = getBreeMode();
         const baseUrl = requestBaseUrl(request);
@@ -266,12 +338,23 @@ export async function POST(request: Request) {
           sideEffectStarted = true;
           state = settled;
         }
+        mark("settle");
+
+        // Rates, APYs and the KYC check don't depend on each other, so they
+        // run together instead of one after another.
+        const typedText = !(body.actionId && body.choice) && typeof body.text === "string" ? body.text.trim() : "";
+        const [ratesResult, apysResult, kycResult] = await Promise.allSettled([
+          getPajRates(),
+          getYieldApys(),
+          typedText ? refreshKyc(state, user.userId, mode) : Promise.resolve(null),
+        ]);
+        mark("prep");
 
         let rates: { onRamp: number; offRamp: number } | null = null;
-        try {
-          rates = await getPajRates();
-        } catch (error) {
-          logPajError(error, { context: "rates" });
+        if (ratesResult.status === "fulfilled") {
+          rates = ratesResult.value;
+        } else {
+          logPajError(ratesResult.reason, { context: "rates" });
         }
         const rateNgnPerUsd = rates?.onRamp ?? null;
         const offRampRateNgnPerUsd = rates?.offRamp ?? null;
@@ -280,7 +363,8 @@ export async function POST(request: Request) {
         // previews always use current numbers. If the source is down we leave
         // the last known figures (or zeros, which Bree reports honestly).
         try {
-          const apys = await getYieldApys();
+          if (apysResult.status === "rejected") throw apysResult.reason;
+          const apys = apysResult.value;
           state = {
             ...state,
             treasury: {
@@ -303,6 +387,7 @@ export async function POST(request: Request) {
 
         let reply: AgentReply | null = null;
         let userText = "";
+        let progressText: string | null = null;
 
         if (body.actionId && body.choice) {
           const resolution = continuePending(state, body.actionId, body.choice);
@@ -320,8 +405,13 @@ export async function POST(request: Request) {
           }
           userText = rawText;
 
-          const refreshed = await refreshKyc(state, user.userId, mode);
-          state = refreshed.state;
+          // refreshKyc never throws; the fallback only covers a rejected promise.
+          const refreshed =
+            kycResult.status === "fulfilled" && kycResult.value
+              ? kycResult.value
+              : await refreshKyc(state, user.userId, mode);
+          // Take only the KYC record: refreshed.state predates the APY update.
+          if (refreshed.state.pajKyc) state = { ...state, pajKyc: refreshed.state.pajKyc };
 
           const planner = createPlannerClient();
           if (!planner.enabled) {
@@ -370,6 +460,8 @@ export async function POST(request: Request) {
                   kind: "info",
                 };
               } else {
+                progressText = progressForPlan(validated.plan);
+                if (progressText) onProgress(progressText);
                 reply = await executePlan(validated.plan, {
                   state,
                   mode,
@@ -387,7 +479,10 @@ export async function POST(request: Request) {
           }
         }
 
-        const withUser = breeReducer(state, { type: "USER_MESSAGE", text: userText, at: now });
+        mark("plan");
+        const withUserOnly = breeReducer(state, { type: "USER_MESSAGE", text: userText, at: now });
+        // The progress line is saved too, so the thread keeps it after reload.
+        let withUser = progressText ? appendAgentMessage(withUserOnly, progressText, now) : withUserOnly;
         let nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply, at: now });
         let notice: string | null = null;
 
@@ -400,6 +495,17 @@ export async function POST(request: Request) {
           pending.id === reply.commit?.actionId &&
           pending.kind === reply.commit?.type &&
           nextState.treasury !== state.treasury;
+
+        // A live commit is about to hit PajCash or Sui, which takes a while, so
+        // Bree says so first. Only once the local commit has passed its checks.
+        const commitProgress =
+          commitAccepted && pending && mode === "live" && !progressText ? progressForCommit(pending.kind) : null;
+        if (commitProgress) {
+          progressText = commitProgress;
+          onProgress(commitProgress);
+          withUser = appendAgentMessage(withUserOnly, commitProgress, now);
+          nextState = breeReducer(withUser, { type: "APPLY_AGENT_REPLY", reply, at: now });
+        }
         const committedTx =
           commitAccepted && pending
             ? nextState.treasury.transactions.find((tx) => tx.id === `tx-${pending.id}`)
@@ -538,7 +644,10 @@ export async function POST(request: Request) {
             }
           }
         }
+        mark("rail");
         await saveUserState(user.userId, nextState, stateVersion);
+        mark("save");
+        console.log(JSON.stringify({ level: "info", event: "chat_timing", ...timings }));
         const visibleState = publicState(nextState);
         const response: ChatResponse = notice ? { state: visibleState, notice } : { state: visibleState };
         return NextResponse.json(response);

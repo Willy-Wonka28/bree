@@ -14,6 +14,11 @@ import {
 
 const DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free";
 const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
+/**
+ * The planner's whole budget. Vercel stops the chat function at maxDuration;
+ * this keeps a slow model inside it so Bree answers with her own message.
+ */
+const PLANNER_TIMEOUT_MS = 25_000;
 
 export interface PlannerModelInput {
   rawText: string;
@@ -135,15 +140,22 @@ export function createPlannerClient(options: PlannerClientOptions = {}) {
             ],
             tools,
             tool_choice: "required",
+            // Nemotron reasons by default, and on the free endpoint that ran
+            // ~900 tokens (about 58s) before a single tool call. Picking one
+            // tool and copying spans needs no reasoning: the backend validates
+            // every value. "reasoning" is on the provider's supported list.
+            // OPENROUTER_REASONING_EFFORT (e.g. "low") turns some back on.
+            reasoning: { effort: process.env.OPENROUTER_REASONING_EFFORT?.trim() || "none" },
             // require_parameters routes only to providers that support every
-            // parameter above. Nemotron 3 Ultra's only provider (Nvidia) lists:
-            // reasoning, include_reasoning, temperature, max_tokens, seed, top_p,
-            // tools, tool_choice, reasoning_effort. It does not list
-            // parallel_tool_calls, so sending it here makes OpenRouter return 404.
+            // parameter above. The only provider (Nvidia) for both Nemotron 3.5
+            // Lightning and 3 Ultra lists: reasoning, include_reasoning,
+            // temperature, max_tokens, seed, top_p, tools, tool_choice (Ultra
+            // also reasoning_effort). Neither lists parallel_tool_calls, so
+            // sending it here makes OpenRouter return 404.
             // Exactly one tool call is still enforced below.
             provider: { require_parameters: true },
           }),
-          signal: AbortSignal.timeout(60_000),
+          signal: AbortSignal.timeout(PLANNER_TIMEOUT_MS),
         });
       } catch (error) {
         const name = error instanceof Error ? error.name : "unknown";

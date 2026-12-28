@@ -124,16 +124,68 @@ export function BreeProvider({ children }: { children: ReactNode }) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          // Ask for the streamed reply: progress lines first, then the result.
+          Accept: "application/x-ndjson",
           ...headers,
         },
         body: JSON.stringify(payload),
       });
-      if (!res.ok) {
+      if (!res.ok || !res.body) {
         const payload = (await res.json().catch(() => ({}))) as { error?: string };
         setNotice(payload.error ?? "Bree could not reach the server. Please try again.");
         return null;
       }
-      return (await res.json()) as ChatResponse;
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let result: { status: number; body: unknown } | null = null;
+      const handleLine = (line: string) => {
+        if (!line.trim()) return;
+        let event: { type?: string; text?: unknown; status?: unknown; body?: unknown };
+        try {
+          event = JSON.parse(line) as typeof event;
+        } catch {
+          return;
+        }
+        if (event.type === "progress" && typeof event.text === "string") {
+          // Show Bree's progress line now; the final state replaces it with
+          // the saved copy of the same line.
+          dispatch({
+            type: "APPLY_AGENT_REPLY",
+            reply: { messages: [event.text], kind: "reply" },
+            at: new Date().toISOString(),
+          });
+        } else if (event.type === "result" && typeof event.status === "number") {
+          result = { status: event.status, body: event.body };
+        }
+      };
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let newline = buffer.indexOf("\n");
+          while (newline >= 0) {
+            handleLine(buffer.slice(0, newline));
+            buffer = buffer.slice(newline + 1);
+            newline = buffer.indexOf("\n");
+          }
+        }
+        handleLine(buffer + decoder.decode());
+      } catch {
+        // A cut connection (for example a platform timeout) ends up below.
+      }
+      const final = result as { status: number; body: unknown } | null;
+      if (!final) {
+        setNotice("Bree could not reach the server. Please try again.");
+        return null;
+      }
+      if (final.status >= 400) {
+        const error = (final.body as { error?: string } | null)?.error;
+        setNotice(error ?? "Bree could not reach the server. Please try again.");
+        return null;
+      }
+      return final.body as ChatResponse;
     },
     [getAuthHeaders],
   );
