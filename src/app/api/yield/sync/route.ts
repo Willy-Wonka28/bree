@@ -8,6 +8,7 @@ import {
   StateConflictError,
   withUserLock,
 } from "@/server/store";
+import { settlePendingSupplies } from "@/server/pending-supply";
 import { getOnchainYieldPositions } from "@/server/yield";
 
 /**
@@ -22,6 +23,16 @@ export async function POST(request: Request) {
     const state = await withUserLock(user.userId, async () => {
       const snapshot = await readUserState(user.userId);
       if (getBreeMode() !== "live" || !user.walletAddress) return snapshot.state;
+
+      // Supply landed on-ramp yield opt-ins first. Skip the position check in
+      // the same request (indexers lag) and while an opt-in is still unpaid,
+      // so the sync never wipes a supply that hasn't happened yet.
+      const settled = await settlePendingSupplies(snapshot.state, user.userId, new Date().toISOString());
+      if (settled !== snapshot.state) {
+        await saveUserState(user.userId, settled, snapshot.version);
+        return settled;
+      }
+      if (snapshot.state.treasury.transactions.some((tx) => tx.pendingSupply)) return snapshot.state;
 
       const positions = await getOnchainYieldPositions(user.walletAddress);
       if (positions.naviUsdCents === null && positions.suilendUsdCents === null) {

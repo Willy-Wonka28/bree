@@ -34,6 +34,11 @@ export interface Transaction {
   railReference?: string;
   /** Order id returned by the rail, also accepted by webhook lookups. */
   railOrderId?: string;
+  /**
+   * Live on-ramp only: USDC the user opted to put in yield. It is supplied
+   * on-chain once PajCash marks the on-ramp completed (see pending-supply.ts).
+   */
+  pendingSupply?: { protocol: YieldProtocol; usdCents: number };
 }
 
 export interface UpcomingPayment {

@@ -1,7 +1,6 @@
 import "server-only";
-import { getJsonRpcFullnodeUrl, SuiJsonRpcClient } from "@mysten/sui/jsonRpc";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
-import { Transaction } from "@mysten/sui/transactions";
+import { coinWithBalance, Transaction } from "@mysten/sui/transactions";
 import { normalizeStructTag } from "@mysten/sui/utils";
 import { depositCoinPTB, getLendingPositions, withdrawCoinPTB } from "@naviprotocol/lending";
 import { LENDING_MARKET_ID, LENDING_MARKET_TYPE, SuilendClient } from "@suilend/sdk";
@@ -13,10 +12,7 @@ export const SUI_USDC_COIN_TYPE =
   process.env.SUI_USDC_COIN_TYPE?.trim() ||
   "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC";
 
-const SUI_RPC_URL =
-  process.env.SUI_RPC_URL?.trim() ||
-  process.env.ALCHEMY_RPC_URL?.trim() ||
-  getJsonRpcFullnodeUrl("mainnet");
+// Sui turned JSON-RPC off on mainnet fullnodes in 2026; gRPC only.
 const SUI_GRPC_URL = process.env.SUI_GRPC_URL?.trim() || "https://fullnode.mainnet.sui.io:443";
 
 /** 1 USD = 100 cents = 1,000,000 microUSDC -> 1 cent = 10,000 base units. */
@@ -84,6 +80,10 @@ export async function getYieldApys(): Promise<{ navi: number; suilend: number }>
   return { navi, suilend };
 }
 
+/**
+ * Builds a NAVI/Suilend supply or withdraw for the user's wallet and returns the
+ * base64 transaction kind. signAndExecuteServerTx adds gas (sponsored or not).
+ */
 export async function buildYieldTxBase64(params: {
   kind: "supply" | "withdraw";
   protocol: YieldProtocol;
@@ -94,7 +94,7 @@ export async function buildYieldTxBase64(params: {
     throw new Error("On-chain transaction building is disabled in demo mode.");
   }
 
-  const rpc = new SuiJsonRpcClient({ url: SUI_RPC_URL, network: "mainnet" });
+  const grpc = new SuiGrpcClient({ baseUrl: SUI_GRPC_URL, network: "mainnet" });
   const tx = new Transaction();
   tx.setSender(params.ownerAddress);
 
@@ -105,25 +105,14 @@ export async function buildYieldTxBase64(params: {
 
   if (params.protocol === "navi") {
     if (params.kind === "supply") {
-      const coins = await rpc.getCoins({ owner: params.ownerAddress, coinType: SUI_USDC_COIN_TYPE });
-      if (coins.data.length === 0) {
-        throw new Error("No USDC coins found in your Sui wallet.");
-      }
-      const primary = tx.object(coins.data[0].coinObjectId);
-      if (coins.data.length > 1) {
-        tx.mergeCoins(
-          primary,
-          coins.data.slice(1).map((c) => tx.object(c.coinObjectId)),
-        );
-      }
-      const [splitCoin] = tx.splitCoins(primary, [amount]);
-      await depositCoinPTB(tx, SUI_USDC_COIN_TYPE, splitCoin, { amount });
+      // Picks USDC from coins or the address balance, whichever the wallet holds.
+      const usdc = tx.add(coinWithBalance({ type: SUI_USDC_COIN_TYPE, balance: amount }));
+      await depositCoinPTB(tx, SUI_USDC_COIN_TYPE, usdc, { amount });
     } else {
       const withdrawn = await withdrawCoinPTB(tx, SUI_USDC_COIN_TYPE, amount);
       tx.transferObjects([withdrawn], params.ownerAddress);
     }
   } else {
-    const grpc = new SuiGrpcClient({ baseUrl: SUI_GRPC_URL, network: "mainnet" });
     const client = await SuilendClient.initialize(LENDING_MARKET_ID, LENDING_MARKET_TYPE, grpc);
     const caps = await SuilendClient.getObligationOwnerCaps(
       params.ownerAddress,
@@ -166,7 +155,7 @@ export async function buildYieldTxBase64(params: {
     }
   }
 
-  const bytes = await tx.build({ client: rpc });
+  const bytes = await tx.build({ client: grpc, onlyTransactionKind: true });
   return Buffer.from(bytes).toString("base64");
 }
 

@@ -31,6 +31,7 @@ import {
 import { pajExternalUserIdFor } from "@/server/paj-identity";
 import { resolveBankAccount } from "@/server/paystack";
 import { createPlannerClient } from "@/server/llm";
+import { settlePendingSupplies } from "@/server/pending-supply";
 import { executePlan, SAFE_PLANNER_FAILURE, type ExecutorKycContext } from "@/server/planner/executor";
 import type { PlannerCapabilities, PlannerPlan } from "@/server/planner/schema";
 import { validatePlan } from "@/server/planner/validate";
@@ -258,6 +259,14 @@ export async function POST(request: Request) {
         let state = snapshot.state;
         const stateVersion: StateVersion = snapshot.version;
 
+        // Supply any on-ramp yield opt-in whose USDC has now landed. That is an
+        // on-chain move, so a later state conflict must not replay it.
+        const settled = await settlePendingSupplies(state, user.userId, now);
+        if (settled !== state) {
+          sideEffectStarted = true;
+          state = settled;
+        }
+
         let rates: { onRamp: number; offRamp: number } | null = null;
         try {
           rates = await getPajRates();
@@ -441,6 +450,21 @@ export async function POST(request: Request) {
               // Live PajCash orders settle asynchronously. Mark the ledger row
               // pending and store the rail ids so the webhook can find it.
               if (isWebhookRail && committedTx) {
+                // A yield opt-in on a live on-ramp is supplied on-chain only
+                // after PajCash delivers the USDC (see pending-supply.ts).
+                const routedNavi =
+                  nextState.treasury.suppliedToNaviUsdCents - state.treasury.suppliedToNaviUsdCents;
+                const routedSuilend =
+                  nextState.treasury.suppliedToSuilendUsdCents - state.treasury.suppliedToSuilendUsdCents;
+                const pendingSupply =
+                  pending.kind === "onramp" && routedNavi > 0
+                    ? { protocol: "navi" as const, usdCents: routedNavi }
+                    : pending.kind === "onramp" && routedSuilend > 0
+                      ? { protocol: "suilend" as const, usdCents: routedSuilend }
+                      : undefined;
+                if (pendingSupply && rail.notice) {
+                  rail.notice += ` Once it lands, I'll supply ${formatUsd(pendingSupply.usdCents)} to ${pendingSupply.protocol === "navi" ? "NAVI" : "Suilend"}.`;
+                }
                 nextState = {
                   ...nextState,
                   treasury: {
@@ -452,6 +476,7 @@ export async function POST(request: Request) {
                             status: "pending" as const,
                             railReference: rail.railReference,
                             railOrderId: rail.railOrderId,
+                            ...(pendingSupply ? { pendingSupply } : {}),
                           }
                         : tx,
                     ),

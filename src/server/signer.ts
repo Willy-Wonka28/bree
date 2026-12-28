@@ -1,8 +1,8 @@
 import "server-only";
 import crypto from "node:crypto";
-import { getJsonRpcFullnodeUrl, SuiJsonRpcClient } from "@mysten/sui/jsonRpc";
+import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { Ed25519Keypair } from "@mysten/sui/keypairs/ed25519";
-import { Transaction } from "@mysten/sui/transactions";
+import { coinWithBalance, Transaction } from "@mysten/sui/transactions";
 
 const SUI_USDC_COIN_TYPE =
   process.env.SUI_USDC_COIN_TYPE?.trim() ||
@@ -21,10 +21,46 @@ const SUI_USDC_COIN_TYPE =
  * pretending to work.
  */
 
-const SUI_RPC_URL =
-  process.env.SUI_RPC_URL?.trim() ||
-  process.env.ALCHEMY_RPC_URL?.trim() ||
-  getJsonRpcFullnodeUrl("mainnet");
+// Sui turned JSON-RPC off on mainnet fullnodes in 2026, so every read, build
+// and execute goes over gRPC.
+const SUI_GRPC_URL = process.env.SUI_GRPC_URL?.trim() || "https://fullnode.mainnet.sui.io:443";
+
+function suiClient(): SuiGrpcClient {
+  return new SuiGrpcClient({ baseUrl: SUI_GRPC_URL, network: "mainnet" });
+}
+
+// Optional gas sponsor (an Ed25519 `suiprivkey...` key holding SUI). User
+// wallets only ever hold USDC, so NAVI/Suilend moves need someone to pay gas.
+const GAS_SPONSOR_SECRET = process.env.BREE_GAS_SPONSOR_KEY?.trim() ?? "";
+
+function sponsorKeypair(): Ed25519Keypair | null {
+  return GAS_SPONSOR_SECRET ? Ed25519Keypair.fromSecretKey(GAS_SPONSOR_SECRET) : null;
+}
+
+/**
+ * Builds, signs and executes a transaction for the user's wallet. With a gas
+ * sponsor configured, the sponsor pays gas and co-signs (Sui sponsored
+ * transaction); otherwise gas comes from the user's own wallet, or is zero for
+ * an eligible gasless stablecoin transfer.
+ */
+async function executeForUser(tx: Transaction, user: Ed25519Keypair, label: string): Promise<string> {
+  const client = suiClient();
+  tx.setSenderIfNotSet(user.toSuiAddress());
+  const sponsor = sponsorKeypair();
+  if (sponsor) tx.setGasOwner(sponsor.toSuiAddress());
+  const bytes = await tx.build({ client });
+  const signatures = [(await user.signTransaction(bytes)).signature];
+  if (sponsor) signatures.push((await sponsor.signTransaction(bytes)).signature);
+  const result = await client.executeTransaction({ transaction: bytes, signatures });
+  if (result.$kind === "FailedTransaction") {
+    throw new Error(`${label} failed: ${result.FailedTransaction.status.error?.message ?? "unknown error"}`);
+  }
+  const digest = result.Transaction.digest;
+  if (!digest) throw new Error(`${label} didn't return a digest.`);
+  // Wait for the fullnode to index it so a follow-up build sees the new coins.
+  await client.waitForTransaction({ digest });
+  return digest;
+}
 
 const WALLET_MASTER_SECRET = (
   process.env.BREE_WALLET_MASTER_KEY ??
@@ -59,7 +95,10 @@ export function getUserWalletAddress(userId: string): string | null {
   }
 }
 
-/** Signs and executes a base64 Sui transaction with the user's derived wallet. */
+/**
+ * Signs and executes a base64 Sui transaction kind (from buildYieldTxBase64)
+ * with the user's derived wallet. Gas is attached here so it can be sponsored.
+ */
 export async function signAndExecuteServerTx(transactionBase64: string, userId: string): Promise<string> {
   const keypair = keypairForUser(userId);
   if (!keypair) {
@@ -67,27 +106,14 @@ export async function signAndExecuteServerTx(transactionBase64: string, userId: 
       "Wallet custody is not configured. Set BREE_WALLET_MASTER_KEY before running live wallet moves.",
     );
   }
-  const client = new SuiJsonRpcClient({ url: SUI_RPC_URL, network: "mainnet" });
-  const bytes = Uint8Array.from(Buffer.from(transactionBase64, "base64"));
-  const result = await client.signAndExecuteTransaction({
-    transaction: bytes,
-    signer: keypair,
-  });
-  if (result.effects?.status && result.effects.status.status !== "success") {
-    throw new Error(`Sui transaction failed: ${result.effects.status.error ?? "unknown error"}`);
-  }
-  if (!result.digest) {
-    throw new Error("Sui transaction didn't return a digest.");
-  }
-  return result.digest;
+  const tx = Transaction.fromKind(Uint8Array.from(Buffer.from(transactionBase64, "base64")));
+  return executeForUser(tx, keypair, "Sui transaction");
 }
 
-/** Idle USDC held in the user's derived Sui wallet, in USD cents (floored). */
+/** Idle USDC held in the user's derived Sui wallet (coins plus address balance), in USD cents (floored). */
 export async function getUsdcBalanceUsdCents(owner: string): Promise<number> {
-  const client = new SuiJsonRpcClient({ url: SUI_RPC_URL, network: "mainnet" });
-  const coins = await client.getCoins({ owner, coinType: SUI_USDC_COIN_TYPE });
-  const totalBaseUnits = coins.data.reduce((sum, coin) => sum + Number(coin.balance ?? 0), 0);
-  return Math.floor(totalBaseUnits / 10_000);
+  const { balance } = await suiClient().getBalance({ owner, coinType: SUI_USDC_COIN_TYPE });
+  return Math.floor(Number(balance.balance) / 10_000);
 }
 
 /**
@@ -110,33 +136,18 @@ export async function sendUsdcToAddress(params: {
   }
   const amount = Math.max(0, Math.round(params.usdCents) * 10_000);
   if (amount <= 0) throw new Error("Cashout amount must be greater than zero.");
-  const owner = keypair.toSuiAddress();
-  const client = new SuiJsonRpcClient({ url: SUI_RPC_URL, network: "mainnet" });
-  const coins = await client.getCoins({ owner, coinType: SUI_USDC_COIN_TYPE });
-  if (coins.data.length === 0) {
-    throw new Error("No USDC coins found in your Sui wallet to fund this cashout.");
-  }
   const tx = new Transaction();
-  tx.setSender(owner);
-  const primary = tx.object(coins.data[0].coinObjectId);
-  if (coins.data.length > 1) {
-    tx.mergeCoins(
-      primary,
-      coins.data.slice(1).map((coin) => tx.object(coin.coinObjectId)),
-    );
+  tx.setSender(keypair.toSuiAddress());
+  if (sponsorKeypair()) {
+    // Sponsored: a plain USDC coin transfer, gas paid by the sponsor.
+    tx.transferObjects([coinWithBalance({ type: SUI_USDC_COIN_TYPE, balance: amount })], params.toAddress);
+  } else {
+    // Sui's gasless stablecoin transfer: no SUI needed in the user's wallet.
+    tx.moveCall({
+      target: "0x2::balance::send_funds",
+      typeArguments: [SUI_USDC_COIN_TYPE],
+      arguments: [tx.balance({ type: SUI_USDC_COIN_TYPE, balance: amount }), tx.pure.address(params.toAddress)],
+    });
   }
-  const [part] = tx.splitCoins(primary, [amount]);
-  tx.transferObjects([part], params.toAddress);
-  const bytes = await tx.build({ client });
-  const result = await client.signAndExecuteTransaction({
-    transaction: bytes,
-    signer: keypair,
-  });
-  if (result.effects?.status && result.effects.status.status !== "success") {
-    throw new Error(`Sui transfer to PajCash failed: ${result.effects.status.error ?? "unknown error"}`);
-  }
-  if (!result.digest) {
-    throw new Error("Sui transfer didn't return a digest.");
-  }
-  return result.digest;
+  return executeForUser(tx, keypair, "Sui transfer to PajCash");
 }
