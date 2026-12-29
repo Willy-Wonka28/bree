@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DOLLAR_STABLES, LOW_RISK_BELOW, MAX_RISK, MID_RISK_BELOW, MIN_APY_GAIN_FOR_MORE_RISK } from "@/server/optimizer/config";
 import { filterMarkets, generatePositions, isBuildable, pruneBorrows, pruneSupplies } from "@/server/optimizer/candidates";
-import { bandOf, frontier, optimize, optimizeAll, startTokens, thin, type Point } from "@/server/optimizer";
+import { bandOf, frontier, optimize, optimizeAll, spread, startTokens, thin, type Point } from "@/server/optimizer";
 import { SAMPLE_MARKETS, SAMPLE_VOLS } from "@/server/demo/sample";
 import type { Market } from "@/lib/types";
 
@@ -211,4 +211,46 @@ describe("positions", () => {
     expect(two.leverage).toBeCloseTo(1 + l1 + l1l2, 6);
   });
 
+});
+
+describe("Volo, Bucket, Typus and AlphaFi stay alone", () => {
+  const step = (kind: "supply" | "borrow", protocolId: string) => ({ kind, protocolId, asset: "USDC", coinType: null, ratio: 1 });
+
+  it("Bucket, Typus and AlphaFi only as a one-step deposit", () => {
+    for (const id of ["bucket", "typus", "alphafi"]) {
+      expect(isBuildable([step("supply", id)]), id).toBe(true);
+      expect(isBuildable([step("supply", "navi"), step("borrow", "navi"), step("supply", id)]), id).toBe(false);
+    }
+  });
+
+  it("Volo as a one-step deposit or at the end of a loop, never in the middle", () => {
+    expect(isBuildable([step("supply", "volo")])).toBe(true);
+    expect(isBuildable([step("supply", "navi"), step("borrow", "navi"), step("supply", "volo")])).toBe(true);
+    expect(isBuildable([step("supply", "volo"), step("borrow", "navi"), step("supply", "navi")])).toBe(false);
+  });
+
+  const leg = (id: string, protocols: string[], netApy: number) => ({
+    id,
+    steps: protocols.map((p, i) => ({ kind: (i % 2 === 1 ? "borrow" : "supply") as "supply" | "borrow", protocolId: p, asset: "USDC", coinType: null, ratio: 1 })),
+    netApy,
+    liqRisk: 0.01,
+    leverage: 1,
+    ltvUsed: 0,
+    pricesUsd: { USDC: 1 },
+    buildable: true,
+  });
+  const point = (l: ReturnType<typeof leg>): Point => ({ leg: l, start: "USDC" });
+
+  it("a card led by one of them holds only that position", () => {
+    const lead = point(leg("v", ["navi", "navi", "volo"], 20));
+    const other = point(leg("s", ["suilend", "suilend", "navi"], 19.5));
+    expect(spread("mid", lead, [lead, other], null).legs.map((l) => l.id)).toEqual(["v"]);
+  });
+
+  it("never mixes one of them into another card", () => {
+    const lead = point(leg("s", ["suilend", "suilend", "navi"], 20));
+    const typus = point(leg("t", ["typus"], 19.8));
+    const navi = point(leg("n", ["navi", "navi", "suilend"], 19.5));
+    expect(spread("mid", lead, [lead, typus, navi], null).legs.map((l) => l.id)).toEqual(["s", "n"]);
+  });
 });

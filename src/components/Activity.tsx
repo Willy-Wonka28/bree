@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, NavArrowDown, OpenNewWindow, WarningTriangle } from "iconoir-react";
+import { Check, InfoCircle, NavArrowDown, OpenNewWindow, WarningTriangle } from "iconoir-react";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { BASKET_STYLE } from "@/lib/baskets";
@@ -23,6 +23,8 @@ interface ActivityRoute {
   protocols: string[];
   canCashOut: boolean;
   reason?: string;
+  /** Bree can never cash this route out: show the info icon with `reason`, not a button. */
+  noCashOut?: boolean;
   netUsd: number | null;
 }
 
@@ -33,6 +35,8 @@ interface CashOutStep {
   asset: string;
   valueUsd: number | null;
   topUp: boolean;
+  /** "Bree's 300 USDC plus about 15 interest" */
+  note: string;
 }
 
 interface CashOutBuild {
@@ -41,6 +45,8 @@ interface CashOutBuild {
   simulation?: { ok: boolean; gasSui: number | null; error?: string };
   steps?: CashOutStep[];
   details?: Array<{ stepIndex: number; text: string }>;
+  headline?: string[];
+  shortfalls?: string[];
 }
 
 const usd = (v: number | null) => (v === null ? null : v.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 2 }));
@@ -50,6 +56,8 @@ const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 
  * Activity: every route Bree opened for the connected wallet, newest first,
  * with a Cash out button on each open one. Cash out unwinds the route in
  * reverse as one transaction, test-runs it, and only then lets you sign.
+ * Routes sit in the wallet's main accounts, so Cash out takes back Bree's
+ * share only (what it put in plus that money's interest), and says so.
  */
 export function Activity() {
   const wallet = useBreeWallet();
@@ -123,6 +131,15 @@ export function Activity() {
                   Cash out
                   <NavArrowDown width={14} height={14} strokeWidth={2} className="tl-chevron" />
                 </button>
+              ) : r.noCashOut ? (
+                <span className="no-cashout">
+                  <button type="button" className="info-button" aria-label="Why there's no Cash out" aria-describedby={`why-${r.id}`}>
+                    <InfoCircle width={18} height={18} strokeWidth={1.8} />
+                  </button>
+                  <span role="tooltip" id={`why-${r.id}`} className="tip">
+                    {r.reason}
+                  </span>
+                </span>
               ) : (
                 <span className="activity-status warn-text">{r.reason}</span>
               )}
@@ -195,8 +212,23 @@ function CashOut({ route, onDone }: { route: ActivityRoute; onDone: () => void }
   };
 
   const steps = built?.steps ?? [];
+  const headline = built?.headline ?? [];
+  const shortfalls = built?.shortfalls ?? [];
   return (
     <div className="review cashout">
+      {headline.length > 0 ? (
+        <div className="cashout-note">
+          {headline.map((line, i) => (
+            <p key={i}>{line}.</p>
+          ))}
+          <p className="muted small">Only Bree&apos;s share. Anything else in those accounts stays where it is.</p>
+          {shortfalls.map((line, i) => (
+            <p key={`s${i}`} className="muted small">
+              {line}
+            </p>
+          ))}
+        </div>
+      ) : null}
       {steps.length > 0 ? (
         <ol className={`timeline tl-stages${ready ? " tested" : ""}`}>
           {steps.map((s, i) => (
@@ -221,6 +253,7 @@ function CashOut({ route, onDone }: { route: ActivityRoute; onDone: () => void }
                     </span>
                   </span>
                 </div>
+                {s.note ? <div className="tl-hint">{s.note}</div> : null}
                 {s.topUp ? <div className="tl-hint">Uses some {s.asset} from your wallet: the loan grew past the deposit that pays it.</div> : null}
                 {(built?.details ?? []).filter((d) => d.stepIndex === i).length > 0 ? (
                   <ol className="tl-subs">

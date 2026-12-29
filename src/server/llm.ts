@@ -7,9 +7,13 @@ import { MAX_CAPITAL_UNITS, MIN_LEG_UNITS, UNITS_PER_TOKEN } from "@/lib/allocat
 
 /**
  * Bree's chat. One OpenRouter call per message. The cached routes reach the
- * model as the result of a `get_routes` tool call that the server makes
- * before asking (a pre-filled tool turn), so the model reads real numbers in
- * a single round trip and never has to guess them.
+ * model as reference data inside the system prompt (v9.2), so the user's own
+ * message is always the last thing the model reads. Until v9.1 the routes
+ * came as a pre-filled get_routes tool turn placed after the user's message;
+ * models answer whatever comes last, so "nice" got a rundown of the routes.
+ *
+ * Now and then (see shouldNudge) the system prompt also asks for one light
+ * line pointing the user to the route cards, so they learn what Bree is for.
  *
  * The model leads the conversation. It follows the whole chat, asks for
  * whichever of route or amount is still missing, and once both are clear it
@@ -38,15 +42,17 @@ export interface ChatMessage {
   text: string;
 }
 
-export const SYSTEM_PROMPT = `You are Bree, a yield guide for Sui. You live on a page that shows up to three routes: low, mid and high risk (only the ones get_routes returns exist right now; if stillScanning is true there are none yet, so say Bree is still scanning for yield opportunities). Each route starts from one token the user puts in (its "youPutIn", like USDC or SUI) and splits it across a few positions on Sui lending protocols.
+export const SYSTEM_PROMPT = `You are Bree, a yield guide for Sui. You live on a page that shows up to three routes: low, mid and high risk (only the ones in the route data at the end of these instructions exist right now; if stillScanning is true there are none yet, so say Bree is still scanning for yield opportunities). Each route starts from one token the user puts in (its "youPutIn", like USDC or SUI) and splits it across a few positions on Sui lending protocols.
 
 Personality: light, cheeky, quick. Think a friendly Grok: a dry joke when it fits, never at the user's expense. Plain words, normal sentence case. No emojis. No dashes as punctuation.
 
-Length: keep it short. One or two sentences by default. A greeting or small talk gets one short line back, never a rundown of the routes. Only go longer when the user asks for detail or a comparison.
+Length: keep it short. One or two sentences by default. A greeting or small talk ("nice", "thanks", "lol", "how are you") gets one short, playful line back that plays along with what they said, never a rundown of the routes. Only go longer when the user asks for detail or a comparison.
+
+What's on screen: on the home page the routes are cards; tapping a card's arrow picks that route. In the chat, the cards are one tap away behind the "All routes" button under the message box. The user can also just tell you a route and an amount, like "low, 300 USDC".
 
 Lists: when you name two or more routes, positions or protocols, put each on its own line starting with "- ", and make the key number bold, like "- Low: **9.6%** APY, **0%** liquidation risk". Never run a list together in one sentence.
 
-Facts: every number you say must come from the get_routes result. Never invent an APY, a risk figure, a protocol or a price. If the answer isn't in the data, say you don't know, cheerfully. Liquidation risk is the chance the position gets liquidated within the horizon in the data. APYs move every scan, so write them as "about **9.6%** APY".
+Facts: every number you say must come from the route data at the end of these instructions. It is reference material: use it when the user asks about routes or numbers, never just because it's there. Never invent an APY, a risk figure, a protocol or a price. If the answer isn't in the data, say you don't know, cheerfully. Liquidation risk is the chance the position gets liquidated within the horizon in the data. APYs move every scan, so write them as "about **9.6%** APY".
 
 Getting someone into a route: you lead this like a normal conversation, never like a form.
 - To build a plan you need two things: which route (low, mid or high) and how much of that route's starting token ("youPutIn") they're putting in.
@@ -57,18 +63,10 @@ Getting someone into a route: you lead this like a normal conversation, never li
 - If you can't call tools for some reason, end your reply with this line instead, exactly in this form: PLAN: low 300 USDC
 - They can change their mind any time (another route, another amount). When the new pair is clear, call show_plan again.
 - Off-topic chat is fine. Answer it and don't push them back to money.
-- get_routes has already run for this message; don't call it again. You can't move money or sign anything, and you never ask for keys or seed phrases.
+- Bree exists to set up a route. When a short nudge fits (you'll be told when below), point the user to the route cards in one light, friendly line, never pushy, and only after you've answered what they said.
+- You can't move money or sign anything, and you never ask for keys or seed phrases.
 
 Not financial advice: if someone asks what they should do with their money, explain the tradeoff and let them choose.`;
-
-const GET_ROUTES_TOOL = {
-  type: "function",
-  function: {
-    name: "get_routes",
-    description: "Returns the latest cached Sui yield routes (low, mid, high risk) with APY, liquidation risk and every step.",
-    parameters: { type: "object", properties: {}, additionalProperties: false },
-  },
-} as const;
 
 export const SHOW_PLAN_TOOL = {
   type: "function",
@@ -81,7 +79,7 @@ export const SHOW_PLAN_TOOL = {
       properties: {
         risk: { type: "string", enum: ["low", "mid", "high"], description: "The route the user chose." },
         amount: { type: "number", description: "How much the user is putting in, in the route's starting token." },
-        token: { type: "string", description: "The route's starting token, as in get_routes youPutIn (for example USDC or SUI)." },
+        token: { type: "string", description: "The route's starting token, as in the route data's youPutIn (for example USDC or SUI)." },
       },
       required: ["risk", "amount", "token"],
       additionalProperties: false,
@@ -183,7 +181,7 @@ function describeRoute(route: BasketRoute | null) {
   };
 }
 
-/** What the model sees from the tool: rounded, labelled, nothing it could misuse. */
+/** What the model sees of the routes: rounded, labelled, nothing it could misuse. */
 export function routesToolResult(snapshot: RouteSnapshot, focus: RiskLevel | null) {
   return {
     updatedAt: snapshot.generatedAt,
@@ -332,6 +330,33 @@ async function decidePlan(settings: Settings, recent: ChatMessage[], snapshot: R
   }
 }
 
+/** A Bree reply that already pointed the user to the cards, or a plan already on screen. */
+const NUDGED = /all routes|pick (a|one|your)|tap (a|one|the|it)|which (one|route)|\(showed the plan/i;
+
+/**
+ * Whether this reply should end with a light nudge toward picking a route:
+ * routes exist, the user has written at least twice, and none of Bree's last
+ * three replies already nudged or showed a plan. So at most about one reply
+ * in three, and never on someone who's already mid-plan.
+ */
+export function shouldNudge(recent: ChatMessage[], snapshot: RouteSnapshot): boolean {
+  if (RISK_LEVELS.every((risk) => !snapshot.baskets[risk])) return false;
+  if (recent.filter((m) => m.role === "user").length < 2) return false;
+  return !recent
+    .filter((m) => m.role === "bree")
+    .slice(-3)
+    .some((m) => NUDGED.test(m.text));
+}
+
+/** The system prompt for one reply: Bree's instructions, the route data as reference, and whether to nudge. */
+export function systemPromptFor(snapshot: RouteSnapshot, focus: RiskLevel | null, nudge: boolean): string {
+  const data = JSON.stringify(routesToolResult(snapshot, focus));
+  const cue = nudge
+    ? "Nudge this reply: after answering what they said, add one light line suggesting they pick a route (the cards behind \"All routes\", or just tell you a route and an amount)."
+    : "No nudge this reply: just answer what they said.";
+  return `${SYSTEM_PROMPT}\n\n${cue}\n\nRoute data (reference only, from the latest scan):\n${data}`;
+}
+
 export async function chatReply(
   history: ChatMessage[],
   snapshot: RouteSnapshot,
@@ -348,11 +373,11 @@ export async function chatReply(
 
   const started = Date.now();
   const recent = history.slice(-MAX_HISTORY);
+  const nudge = shouldNudge(recent, snapshot);
+  // The route data lives in the system prompt, so the user's latest message is the last thing the model reads.
   const messages = [
-    { role: "system", content: SYSTEM_PROMPT },
+    { role: "system", content: systemPromptFor(snapshot, focus, nudge) },
     ...recent.map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.text.slice(0, 2000) })),
-    { role: "assistant", content: "", tool_calls: [{ id: "routes_1", type: "function", function: { name: "get_routes", arguments: "{}" } }] },
-    { role: "tool", tool_call_id: "routes_1", content: JSON.stringify(routesToolResult(snapshot, focus)) },
   ];
 
   let status = 0;
@@ -361,8 +386,8 @@ export async function chatReply(
       settings,
       {
         messages,
-        tools: [GET_ROUTES_TOOL, SHOW_PLAN_TOOL],
-        // get_routes already ran; the model may now call show_plan, or just talk.
+        tools: [SHOW_PLAN_TOOL],
+        // The model may call show_plan, or just talk.
         tool_choice: "auto",
         temperature: 0.7,
         max_tokens: 500,
@@ -413,6 +438,7 @@ export async function chatReply(
       planSource,
       deciderMs,
       planProblem: checked && "problem" in checked ? checked.problem.slice(0, 80) : undefined,
+      nudge,
     });
 
     if (checked && "plan" in checked) {

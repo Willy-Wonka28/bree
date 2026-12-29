@@ -5,13 +5,15 @@ import { get, put } from "@vercel/blob";
 import { normalizeSuiAddress } from "@mysten/sui/utils";
 import type { RiskLevel } from "@/lib/types";
 import type { RecordedMove } from "@/server/ptb/protocols/types";
-import type { Holdings } from "./holdings";
+import type { Holdings, UsedAccounts } from "./holdings";
+import { openingsFor, type IndexTable } from "./shares";
 
 /**
  * A light index of the routes Bree opened, per wallet, in Vercel Blob
- * (a JSON file under .data/ locally). It's only an index: what a wallet
- * actually holds is read from the chain (positions.ts), and Cash out sizes
- * every step from the chain, not from here.
+ * (a JSON file under .data/ locally). Besides what each route did, it keeps
+ * the share rate each move was made at (shares.ts), which is how Cash out
+ * tells Bree's money apart from the user's own in their main accounts. What
+ * those accounts hold now is always read from the chain (positions.ts).
  *
  * Flow: /api/ptb builds a transaction and saves what it does under its
  * digest (bree/pending/<digest>.json). /api/execute, once the chain confirms
@@ -31,6 +33,10 @@ export interface PendingOpen {
   /** Hundredths of the starting token the user put in. */
   totalUnits: number;
   moves: RecordedMove[];
+  /** Which main account each protocol used (Suilend, Scallop). */
+  accounts?: UsedAccounts;
+  /** Share rates read while building the transaction. */
+  indicesAtBuild?: IndexTable;
 }
 
 export interface PendingClose {
@@ -41,15 +47,29 @@ export interface PendingClose {
 
 export type Pending = PendingOpen | PendingClose;
 
-export interface RouteRecord extends Omit<PendingOpen, "kind"> {
+export interface RouteRecord extends Omit<PendingOpen, "kind" | "indicesAtBuild"> {
   /** The opening transaction's digest. */
   id: string;
   openedAt: string;
   status: "open" | "closed";
   closedAt?: string;
   closeDigest?: string;
-  /** What the opening transaction gave the wallet (its own accounts, receipt tokens). Missing on routes opened before v8.3. */
+  /** What the opening transaction gave the wallet (accounts it opened, receipt tokens). */
   holdings?: Holdings;
+  /**
+   * The share rate each move was made at, in move order (shares.ts): 1 for
+   * Scallop collateral, null for a Scallop receipt token or a rate that
+   * couldn't be read. Missing on routes opened before v9.
+   */
+  opening?: Array<number | null>;
+}
+
+export interface ConfirmOptions {
+  /** What the transaction created and paid the wallet, from its effects. */
+  holdings?: (owner: string) => Holdings;
+  /** Reads the share rates now, for the protocols a route used. */
+  indices?: (protocolIds: string[]) => Promise<IndexTable>;
+  now?: Date;
 }
 
 function usesBlob(): boolean {
@@ -102,16 +122,27 @@ export async function readWallet(address: string): Promise<RouteRecord[]> {
  * the wallet's list. Returns what it recorded, or null when Bree didn't
  * build that transaction.
  */
-export async function confirmDigest(digest: string, holdings?: (owner: string) => Holdings, now = new Date()): Promise<"opened" | "closed" | null> {
+export async function confirmDigest(digest: string, opts: ConfirmOptions = {}): Promise<"opened" | "closed" | null> {
+  const now = opts.now ?? new Date();
   if (!isDigest(digest)) return null;
   const pending = await getJson<Pending>(pendingKey(digest));
   if (!pending) return null;
   const routes = await readWallet(pending.owner);
   if (pending.kind === "open") {
     if (!routes.some((r) => r.id === digest)) {
-      const { kind: _kind, ...rest } = pending;
+      const { kind: _kind, indicesAtBuild, ...rest } = pending;
       void _kind;
-      routes.unshift({ ...rest, id: digest, openedAt: now.toISOString(), status: "open", holdings: holdings?.(pending.owner) });
+      // Read the rates again now that the chain has run it: the true rate sits between the two readings.
+      const protocols = [...new Set(pending.moves.map((m) => m.protocolId))];
+      const atConfirm = await opts.indices?.(protocols).catch(() => undefined);
+      routes.unshift({
+        ...rest,
+        id: digest,
+        openedAt: now.toISOString(),
+        status: "open",
+        holdings: opts.holdings?.(pending.owner),
+        opening: openingsFor(pending.moves, indicesAtBuild, atConfirm),
+      });
     }
   } else {
     const route = routes.find((r) => r.id === pending.routeId);

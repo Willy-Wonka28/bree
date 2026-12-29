@@ -1,5 +1,6 @@
 import { fromBase64 } from "@mysten/sui/utils";
 import { holdingsFrom } from "@/server/activity/holdings";
+import { readIndices } from "@/server/activity/indices";
 import { confirmDigest } from "@/server/activity/records";
 import { suiClient } from "@/server/ptb/build";
 
@@ -22,7 +23,7 @@ export async function POST(request: Request) {
     const result = await grpc.executeTransaction({
       transaction: fromBase64(body.bytes),
       signatures: [body.signature],
-      // What the transaction created and paid out: Activity records a route's own accounts and receipts from these.
+      // What the transaction created and paid out: Activity records accounts it opened and receipts from these.
       include: { effects: true, objectTypes: true, balanceChanges: true },
     });
     if (result.$kind === "FailedTransaction") {
@@ -32,9 +33,11 @@ export async function POST(request: Request) {
     const digest = result.Transaction.digest;
     // Bree built this transaction: file it under the wallet's Activity (or close the route it cashed out).
     const tx = result.Transaction;
-    const recorded = await confirmDigest(digest, (owner) =>
-      holdingsFrom(owner, tx.effects?.changedObjects ?? [], tx.objectTypes ?? {}, tx.balanceChanges ?? []),
-    ).catch((error) => {
+    const recorded = await confirmDigest(digest, {
+      holdings: (owner) => holdingsFrom(owner, tx.effects?.changedObjects ?? [], tx.objectTypes ?? {}, tx.balanceChanges ?? []),
+      // The share rates right after the route ran, so Cash out can tell Bree's share from the user's own.
+      indices: async (protocolIds) => (await readIndices(protocolIds)).table,
+    }).catch((error) => {
       console.error(JSON.stringify({ level: "warn", event: "activity_record_failed", error: String(error).slice(0, 200) }));
       return null;
     });

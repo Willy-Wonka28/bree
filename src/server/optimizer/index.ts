@@ -1,4 +1,5 @@
 import { blendedApy, blendedLiqRisk, splitProRata } from "@/lib/allocation";
+import { protocolById } from "@/lib/protocols";
 import type { BasketRoute, Leg, Market, RiskLevel } from "@/lib/types";
 import { RISK_LEVELS } from "@/lib/types";
 import { filterMarkets, generatePositions, isStartMarket } from "./candidates";
@@ -110,12 +111,16 @@ function routeOf(risk: RiskLevel, legs: Leg[]): BasketRoute {
  * A card around its lead position, spread over other protocols where that
  * doesn't cost much. `mustBeat` is the APY of the card below, if any.
  */
+const hasSolo = (leg: Leg) => leg.steps.some((s) => protocolById(s.protocolId).solo);
+
 export function spread(risk: RiskLevel, lead: Point, pool: Point[], mustBeat: number | null): BasketRoute {
+  // A position on Volo, Bucket, Typus or AlphaFi stands alone on its card (no Cash out there, so nothing is mixed in).
+  if (hasSolo(lead.leg)) return routeOf(risk, [lead.leg]);
   const picked: Leg[] = [lead.leg];
   const usedStart = new Set([lead.leg.steps[0].protocolId]);
   const siblings = pool
     .filter((p) => p.start === lead.start && p.leg !== lead.leg && bandOf(p.leg.liqRisk) === risk)
-    .filter((p) => p.leg.netApy >= lead.leg.netApy * POSITION_APY_FLOOR)
+    .filter((p) => p.leg.netApy >= lead.leg.netApy * POSITION_APY_FLOOR && !hasSolo(p.leg))
     .sort((a, b) => b.leg.netApy - a.leg.netApy || a.leg.liqRisk - b.leg.liqRisk);
   for (const s of siblings) {
     if (picked.length >= MAX_POSITIONS) break;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allowedPercents, chatReply, checkPlanArgs, fallbackReply, inventedPercents, planFromText, routesToolResult } from "@/server/llm";
+import { allowedPercents, chatReply, checkPlanArgs, fallbackReply, inventedPercents, planFromText, routesToolResult, shouldNudge, systemPromptFor } from "@/server/llm";
 import { sampleSnapshot } from "@/server/demo/sample";
 
 const snapshot = sampleSnapshot();
@@ -24,18 +24,26 @@ describe("chatReply", () => {
     expect(out.reply).toBe(fallbackReply(snapshot));
   });
 
-  it("sends routes as a pre-filled tool result in one call", async () => {
+  it("puts the routes in the system prompt, so the user's message is the last thing the model reads", async () => {
     const { impl, calls } = fakeFetch("Low risk is the calm one.");
-    const out = await chatReply([{ role: "user", text: "which is calm?" }], snapshot, "low", { apiKey: "k", fetchImpl: impl });
+    const history = [
+      { role: "user" as const, text: "what does liquidation mean" },
+      { role: "bree" as const, text: "It's when the protocol sells your collateral to cover the loan." },
+      { role: "user" as const, text: "nice" },
+    ];
+    const out = await chatReply(history, snapshot, "low", { apiKey: "k", fetchImpl: impl });
     expect(out).toEqual({ reply: "Low risk is the calm one.", source: "model" });
     expect(calls).toHaveLength(1);
-    const body = calls[0].body as { messages: Array<{ role: string; tool_calls?: unknown }>; tool_choice: string; provider: unknown };
-    expect(body.messages.at(-2)?.tool_calls).toBeTruthy();
-    expect(body.messages.at(-1)?.role).toBe("tool");
+    const body = calls[0].body as { messages: Array<{ role: string; content: string; tool_calls?: unknown }>; tool_choice: string; provider: unknown };
+    expect(body.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "user"]);
+    expect(body.messages.at(-1)?.content).toBe("nice");
+    expect(body.messages.some((m) => m.role === "tool" || m.tool_calls)).toBe(false);
+    expect(body.messages[0].content).toContain("Route data (reference only");
+    expect(body.messages[0].content).toContain(JSON.stringify(routesToolResult(snapshot, "low")));
     // The model may call show_plan when it has a route and an amount, or just talk.
     expect(body.tool_choice).toBe("auto");
     const tools = (body as unknown as { tools: Array<{ function: { name: string } }> }).tools.map((t) => t.function.name);
-    expect(tools).toEqual(["get_routes", "show_plan"]);
+    expect(tools).toEqual(["show_plan"]);
     expect(body.provider).toEqual({ require_parameters: true });
     // Sending this with require_parameters makes OpenRouter return 404 for Nemotron.
     expect("parallel_tool_calls" in body).toBe(false);
@@ -166,5 +174,38 @@ describe("number guard", () => {
     expect(result.userIsLookingAt).toBe("mid");
     expect(result.sampleData).toBe(true);
     expect(Object.keys(result.routes)).toEqual(["low", "mid", "high"]);
+  });
+});
+
+describe("nudging toward a route", () => {
+  const u = (text: string) => ({ role: "user" as const, text });
+  const b = (text: string) => ({ role: "bree" as const, text });
+
+  it("doesn't nudge on the first message", () => {
+    expect(shouldNudge([u("hi")], snapshot)).toBe(false);
+  });
+
+  it("nudges once the chat has gone a couple of turns without one", () => {
+    expect(shouldNudge([u("hi"), b("Hey there."), u("nice")], snapshot)).toBe(true);
+  });
+
+  it("waits after a recent nudge or a plan", () => {
+    expect(shouldNudge([u("hi"), b("Hey. Tap All routes and pick one when you're ready."), u("nice")], snapshot)).toBe(false);
+    expect(shouldNudge([u("low 300"), b("(Showed the plan: low risk route, 300 USDC.)"), u("cool")], snapshot)).toBe(false);
+  });
+
+  it("nudges again once three replies have gone by", () => {
+    const chat = [u("a"), b("Tap All routes to pick one."), u("b"), b("Sure."), u("c"), b("Ha."), u("d"), b("Yep."), u("e")];
+    expect(shouldNudge(chat, snapshot)).toBe(true);
+  });
+
+  it("never nudges while Bree is still scanning", () => {
+    const empty = { ...snapshot, baskets: { low: null, mid: null, high: null } };
+    expect(shouldNudge([u("hi"), b("Hey."), u("nice")], empty)).toBe(false);
+  });
+
+  it("says in the system prompt whether to nudge", () => {
+    expect(systemPromptFor(snapshot, null, true)).toContain("Nudge this reply");
+    expect(systemPromptFor(snapshot, null, false)).toContain("No nudge this reply");
   });
 });

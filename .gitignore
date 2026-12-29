@@ -38,6 +38,7 @@ yarn-error.log*
 /context.md
 /review.md
 /designsystem.md
+/decisions.md
 /GEMINI.md
 
 # local runtime store

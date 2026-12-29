@@ -11,7 +11,8 @@ export const maxDuration = 30;
 /**
  * Builds and test-runs the Cash out transaction for one route:
  *   POST { address, routeId }
- * Every amount comes from the chain at this moment. Returns the steps for
+ * Every amount is Bree's share only (its principal plus that principal's
+ * interest), capped at what the account holds right now. Returns the steps for
  * the review, the bytes and the test run; the page signs only if it passed.
  */
 export async function POST(request: Request) {
@@ -25,7 +26,7 @@ export async function POST(request: Request) {
     const record = records.find((r) => r.id === routeId);
     const plan = plans.get(routeId);
     if (!record || !plan) return Response.json({ error: "That route isn't open in this wallet." }, { status: 404 });
-    const built = await buildUnwindTransaction(plan, routeId, address, accountsOf(record.holdings));
+    const built = await buildUnwindTransaction(plan, routeId, address, accountsOf(record.holdings, record.accounts));
     const steps = plan.steps.map((s) => ({
       kind: s.kind,
       protocolId: s.protocolId,
@@ -33,9 +34,10 @@ export async function POST(request: Request) {
       asset: s.asset,
       valueUsd: s.valueUsd,
       topUp: s.topUp > BigInt(0),
+      note: s.note,
     }));
     console.log(JSON.stringify({ level: "info", event: "cashout_built", steps: steps.length, simulated: built.simulation.ok, simulationError: built.simulation.error, ms: Date.now() - started }));
-    return Response.json({ ...built, steps, netUsd: plan.netUsd });
+    return Response.json({ ...built, steps, netUsd: plan.netUsd, headline: plan.headline, shortfalls: plan.shortfalls });
   } catch (error) {
     if (error instanceof PlanError) return Response.json({ error: error.message }, { status: error.status });
     console.error(JSON.stringify({ level: "error", event: "cashout_failed", error: String(error).slice(0, 300), ms: Date.now() - started }));

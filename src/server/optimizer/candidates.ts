@@ -112,6 +112,15 @@ export function volatilityOf(asset: string, vols: Record<string, number>): numbe
  * take the borrowed coin (supplyCoin).
  */
 export function isBuildable(steps: LegStep[]): boolean {
+  // At most one solo protocol (Volo, Bucket, Typus, AlphaFi) per position, and only as its last deposit:
+  // Bucket, Typus and AlphaFi as a one-step deposit, Volo also at the end of a loop.
+  const solo = steps.map((s, i) => ({ i, solo: protocolById(s.protocolId).solo })).filter((x) => x.solo);
+  if (solo.length > 1) return false;
+  if (solo.length === 1) {
+    const { i, solo: kind } = solo[0];
+    if (i !== steps.length - 1 || steps[i].kind !== "supply") return false;
+    if (kind === "alone" && steps.length !== 1) return false;
+  }
   return steps.every((step, i) => {
     const b = protocolById(step.protocolId).build;
     if (step.kind === "borrow") return b.borrow;

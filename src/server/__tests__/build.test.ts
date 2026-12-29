@@ -36,12 +36,8 @@ vi.mock("@suilend/sdk", () => ({
   },
 }));
 vi.mock("@naviprotocol/lending", () => ({
-  createAccountCapPTB: async (tx: Transaction) => {
-    sdk.calls.push("navi:createAccountCap");
-    return tx.moveCall({ target: "0x8::lending::create_account" });
-  },
   depositCoinPTB: async (_tx: Transaction, _type: string, _coin: unknown, options: { accountCap?: unknown }) => {
-    sdk.calls.push(options.accountCap ? "navi:deposit:own-account" : "navi:deposit:by-address");
+    sdk.calls.push(options.accountCap ? "navi:deposit:separate-account" : "navi:deposit:main-account");
   },
 }));
 
@@ -50,7 +46,7 @@ const { appendSteps } = await import("@/server/ptb/build");
 function context(): BuildContext {
   const tx = new Transaction();
   const grpc = { getCoinMetadata: async () => ({ coinMetadata: { decimals: 6 } }) };
-  return { tx, sender: SENDER, grpc: grpc as never, cache: new Map(), finally: [], current: null, details: [] };
+  return { tx, sender: SENDER, grpc: grpc as never, cache: new Map(), finally: [], current: null, details: [], used: {} };
 }
 
 const leg: Leg = {
@@ -71,36 +67,38 @@ const route: BasketRoute = { risk: "mid", startAsset: "USDC", startCoinType: USD
 const allocations = [{ legId: "l1", units: 10_000 }];
 const plan = { route, allocations, steps: buildReview(route, allocations) };
 
-describe("each route gets its own accounts", () => {
+describe("routes use the wallet's main accounts", () => {
   beforeEach(() => {
     sdk.calls.length = 0;
   });
 
-  it("opens a new Suilend account and borrows against it in the same transaction", async () => {
+  it("opens a Suilend account only when the wallet has none, and borrows against it in the same transaction", async () => {
     sdk.caps = [];
     const ctx = context();
     await appendSteps(plan, ctx);
     expect(sdk.calls.slice(0, 4)).toEqual(["createObligation", "deposit", "refreshAll:new", "borrow:new:false"]);
     const setup = ctx.details.filter((d) => d.setup && d.stepIndex === 0);
-    expect(setup[0].text).toMatch(/Open a separate Suilend account for this route/);
+    expect(setup[0].text).toMatch(/Open your Suilend account \(first time only\)/);
+    expect(ctx.used?.suilendCap).toBe("new");
   });
 
-  it("never reuses the wallet's existing Suilend account", async () => {
+  it("reuses the wallet's main Suilend account and records which one", async () => {
     sdk.caps = [{ id: "0xcap", obligationId: "0xob" }];
     const ctx = context();
     await appendSteps(plan, ctx);
-    expect(sdk.calls).toContain("createObligation");
-    expect(sdk.calls).not.toContain("getObligation");
+    expect(sdk.calls).not.toContain("createObligation");
+    expect(sdk.calls).toContain("refreshAll:existing");
+    expect(sdk.calls).toContain("borrow:existing:false");
+    expect(ctx.used?.suilendCap).toBe("0xcap");
   });
 
-  it("puts the NAVI deposit in a new NAVI account of the route's own", async () => {
+  it("puts the NAVI deposit in the wallet's main NAVI account", async () => {
     sdk.caps = [];
     const ctx = context();
     await appendSteps(plan, ctx);
-    expect(sdk.calls).toContain("navi:createAccountCap");
-    expect(sdk.calls).toContain("navi:deposit:own-account");
-    expect(sdk.calls).not.toContain("navi:deposit:by-address");
-    expect(ctx.details.filter((d) => d.stepIndex === 2).map((d) => d.text)).toContain("Open a separate NAVI account for this route");
+    expect(sdk.calls).toContain("navi:deposit:main-account");
+    expect(sdk.calls).not.toContain("navi:deposit:separate-account");
+    expect(ctx.details.some((d) => /separate/.test(d.text))).toBe(false);
   });
 
   it("files every sub-step under the stage it belongs to, in order", async () => {

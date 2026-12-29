@@ -3,6 +3,7 @@ import { SuiGrpcClient } from "@mysten/sui/grpc";
 import { coinWithBalance, Transaction, TransactionDataBuilder, type TransactionObjectArgument } from "@mysten/sui/transactions";
 import { isValidSuiAddress, normalizeSuiAddress } from "@mysten/sui/utils";
 import { protocolById } from "@/lib/protocols";
+import { readIndices } from "@/server/activity/indices";
 import { savePending, type Pending } from "@/server/activity/records";
 import { PlanError, type Plan } from "./plan";
 import { BUILDERS } from "./protocols";
@@ -133,7 +134,7 @@ export async function buildRouteTransaction(plan: Plan, sender: string): Promise
   const grpc = suiClient();
   const tx = new Transaction();
   tx.setSender(owner);
-  const ctx: BuildContext = { tx, sender: owner, grpc, cache: new Map(), finally: [], current: null, details: [], moves: [] };
+  const ctx: BuildContext = { tx, sender: owner, grpc, cache: new Map(), finally: [], current: null, details: [], moves: [], used: {} };
 
   try {
     await appendSteps(plan, ctx);
@@ -141,6 +142,9 @@ export async function buildRouteTransaction(plan: Plan, sender: string): Promise
     if (error instanceof BuilderError) throw new PlanError(error.message, 422);
     throw error;
   }
+  // The share rates as the route is built (read again once it lands): Cash out uses them to find Bree's share.
+  const moves = ctx.moves ?? [];
+  const atBuild = await readIndices(moves.map((m) => m.protocolId)).catch(() => ({ table: {}, failed: {} }));
 
   return buildAndSimulate(ctx, grpc, {
     insufficient: `Your wallet doesn't have enough ${plan.route.startAsset} for this plan (plus a little SUI for gas). Lower an amount and try again.`,
@@ -153,7 +157,9 @@ export async function buildRouteTransaction(plan: Plan, sender: string): Promise
       apy: plan.route.apy,
       liqRisk: plan.route.liqRisk,
       totalUnits: plan.allocations.reduce((n, a) => n + a.units, 0),
-      moves: ctx.moves ?? [],
+      moves,
+      accounts: ctx.used,
+      indicesAtBuild: atBuild.table,
     },
   });
 }

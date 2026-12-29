@@ -3,10 +3,12 @@ import { normalizeStructTag } from "@mysten/sui/utils";
 import { accountsOf, type Holdings, type RouteAccounts } from "./holdings";
 
 /**
- * What one route holds right now, read from the chain. Only the route's own
- * accounts (opened by its transaction, recorded from that transaction's
- * effects) and only as much of a receipt token as the route received are
- * ever counted, so nothing else in the wallet is read as Bree's.
+ * What the accounts a route used hold right now, read from the chain: the
+ * wallet's main NAVI account (by address), and the Suilend and Scallop
+ * accounts recorded when the route opened. These totals include the user's
+ * own money too. They only cap Cash out: Bree's share of them is worked out
+ * in shares.ts, and Cash out never takes more than is actually there.
+ * A Scallop receipt token counts only up to what the route received.
  *
  * `amount` is in the unit the protocol's withdraw or repay call takes:
  * base units of the token (NAVI, Scallop) or cTokens (Suilend deposits).
@@ -38,10 +40,10 @@ export function toBase(human: string, decimals: number): bigint {
   return BigInt((whole || "0") + frac.padEnd(decimals, "0").slice(0, decimals));
 }
 
-async function navi(_owner: string, accounts: RouteAccounts): Promise<Position[]> {
-  if (!accounts.naviCap) throw new Error("no NAVI account of its own");
+async function navi(owner: string): Promise<Position[]> {
   const [{ getLendingState }, { suiClient }] = await Promise.all([import("@naviprotocol/lending"), import("@/server/ptb/build")]);
-  const rows = await getLendingState(accounts.naviCap, { client: suiClient() as never });
+  // NAVI's main account is the wallet address itself.
+  const rows = await getLendingState(owner, { client: suiClient() as never });
   const out: Position[] = [];
   for (const row of rows) {
     const decimals = row.pool.token.decimals;
@@ -70,12 +72,12 @@ async function navi(_owner: string, accounts: RouteAccounts): Promise<Position[]
 const WAD = BigInt("1000000000000000000");
 
 async function suilend(owner: string, accounts: RouteAccounts): Promise<Position[]> {
-  if (!accounts.suilendCap) throw new Error("no Suilend account of its own");
+  if (!accounts.suilendCap) throw new Error("Bree didn't record which Suilend account this route used");
   const [{ LENDING_MARKET_TYPE, SuilendClient }, { suiClient }] = await Promise.all([import("@suilend/sdk"), import("@/server/ptb/build")]);
   const grpc = suiClient();
   const caps = await SuilendClient.getObligationOwnerCaps(owner, [LENDING_MARKET_TYPE], grpc);
   const cap = caps.find((c) => c.id === accounts.suilendCap);
-  if (!cap) throw new Error("the route's Suilend account key isn't in the wallet");
+  if (!cap) throw new Error("the Suilend account key this route used isn't in the wallet");
   const obligation = await SuilendClient.getObligation(cap.obligationId, [LENDING_MARKET_TYPE], grpc);
   const usd = (raw: unknown) => Number(big(raw)) / 1e18 || null;
   return [
@@ -136,9 +138,8 @@ export interface PositionsResult {
   failed: Record<string, string>;
 }
 
-/** Reads what one route holds on each of its protocols that has a reader, in parallel. */
-export async function readRoutePositions(owner: string, protocolIds: string[], holdings: Holdings | undefined): Promise<PositionsResult> {
-  const accounts = accountsOf(holdings);
+/** Reads what the accounts one route used hold, on each of its protocols that has a reader, in parallel. */
+export async function readRoutePositions(owner: string, protocolIds: string[], holdings: Holdings | undefined, accounts: RouteAccounts = accountsOf(holdings)): Promise<PositionsResult> {
   const ids = [...new Set(protocolIds)].filter((id) => READERS[id]);
   const results = await Promise.allSettled(ids.map((id) => READERS[id](owner, accounts, holdings)));
   const positions: Position[] = [];

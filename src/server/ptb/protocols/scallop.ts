@@ -24,14 +24,18 @@ function scallopSession(ctx: BuildContext) {
     const wrapper = new SuiTxBlock();
     wrapper.txBlock = ctx.tx;
     const stx = builder.createTxBlock(wrapper);
-    // Cash out acts on the route's own Scallop account only. Opening a route
-    // always starts a new account (see accountFor), never the wallet's others.
-    const own = ctx.accounts?.scallop;
-    return {
-      builder,
-      stx,
-      account: own ? { obligation: own.obligationId as unknown, key: own.keyId as unknown } : null,
-    };
+    let account: { obligation: unknown; key: unknown } | null = null;
+    if (ctx.accounts) {
+      // Cash out: the account this route used, never another one the wallet has.
+      const used = ctx.accounts.scallop;
+      if (used) account = { obligation: used.obligationId, key: used.keyId };
+    } else {
+      // Opening: the wallet's main Scallop account (its first unlocked one), if it has one.
+      const existing = (await builder.query.getObligations(ctx.sender)).find((o) => !o.locked) ?? null;
+      if (existing) account = { obligation: existing.id, key: existing.keyId };
+      ctx.used = { ...ctx.used, scallop: existing ? { obligationId: existing.id, keyId: existing.keyId } : "new" };
+    }
+    return { builder, stx, account };
   });
 }
 
@@ -39,11 +43,11 @@ type ScallopSession = Awaited<ReturnType<typeof scallopSession>>;
 
 function accountFor(ctx: BuildContext, s: ScallopSession) {
   if (s.account) return s.account;
-  // Every route gets its own Scallop account: open one in this PTB and return it at the end.
+  // No Scallop account yet: open one in this PTB and return it at the end.
   const [obligation, key, hotPotato] = s.stx.openObligation();
   s.account = { obligation, key };
-  detail(ctx, "Open a separate Scallop account for this route", true);
-  detail(ctx, "The account key goes to your wallet", true);
+  detail(ctx, "Open your Scallop account (first time only)", true);
+  detail(ctx, "Your Scallop account key goes to your wallet", true);
   ctx.finally.push(() => {
     s.stx.returnObligation(obligation, hotPotato);
     ctx.tx.transferObjects([key], ctx.sender);
@@ -79,29 +83,29 @@ export const scallop: ProtocolBuilder = {
     const s = await scallopSession(ctx);
     const name = s.builder.utils.parseCoinNameFromType(coinType);
     if (fromCollateral) {
-      if (!s.account) throw new BuilderError("This route has no Scallop account of its own.");
+      if (!s.account) throw new BuilderError("Bree didn't record which Scallop account this route used.");
       await s.stx.updateAssetPricesQuick([name]);
       detail(ctx, "Refresh Scallop's price for this token");
       const coin = s.stx.takeCollateral(s.account.obligation as never, s.account.key as never, Number(amount), name);
-      detail(ctx, "Take your collateral out of this route's Scallop account");
+      detail(ctx, "Take Bree's collateral out of your Scallop account");
       return coin as unknown as TransactionObjectArgument;
     }
     // A plain Scallop deposit is a receipt token in the wallet: hand it back for the coins.
     const receiptType = s.builder.utils.parseMarketCoinType(name);
     const receipt = ctx.tx.add(coinWithBalance({ type: receiptType, balance: amount }));
-    detail(ctx, "Take your Scallop receipt token from your wallet");
+    detail(ctx, "Take Bree's Scallop receipt tokens from your wallet");
     const coin = s.stx.withdraw(receipt, name);
     detail(ctx, "Swap it back for the coins on Scallop");
     return coin as unknown as TransactionObjectArgument;
   },
   async repay(ctx, { coinType, coin, amount }) {
     const s = await scallopSession(ctx);
-    if (!s.account) throw new BuilderError("This route has no Scallop account of its own.");
+    if (!s.account) throw new BuilderError("Bree didn't record which Scallop account this route used.");
     const name = s.builder.utils.parseCoinNameFromType(coinType);
-    // Repay exactly the debt (plus the small buffer); the rest of the coin stays the user's.
+    // Repay exactly Bree's debt (plus the small buffer); the rest of the coin stays the user's.
     const [exact] = ctx.tx.splitCoins(coin, [amount]);
     s.stx.repay(s.account.obligation as never, exact, name);
-    detail(ctx, "Repay the Scallop loan");
+    detail(ctx, "Repay Bree's Scallop loan");
     return coin;
   },
 };

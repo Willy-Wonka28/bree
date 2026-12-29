@@ -1,6 +1,6 @@
 import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import type { Transaction, TransactionObjectArgument } from "@mysten/sui/transactions";
-import type { RouteAccounts } from "@/server/activity/holdings";
+import type { RouteAccounts, UsedAccounts } from "@/server/activity/holdings";
 
 /**
  * One shared context per route transaction. Every builder appends Move
@@ -21,11 +21,14 @@ export interface BuildContext {
   /** Exact amounts each step moved (base units), for Activity and Cash out. */
   moves?: RecordedMove[];
   /**
-   * Cash out only: the accounts this route opened (from its opening
-   * transaction). Builders act on these and nothing else. When opening a
-   * route this is unset, and every builder opens fresh accounts instead.
+   * Cash out only: the accounts the route used (recorded when it opened).
+   * Builders act on these and nothing else. When opening a route this is
+   * unset: NAVI, Suilend and Scallop use the wallet's main account (opening
+   * one only if the wallet has none), AlphaLend opens one for the route.
    */
   accounts?: RouteAccounts;
+  /** Opening a route: which main account each protocol used, noted for Cash out. */
+  used?: UsedAccounts;
 }
 
 /** One supply or borrow as it was built, in base units of its token. */

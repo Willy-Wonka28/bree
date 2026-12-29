@@ -17,6 +17,14 @@
  * `cashOut`: Bree can unwind a position here in one transaction (withdraw,
  *   and repay where it lends). Routes that touch a protocol without it are
  *   listed in Activity but cashed out on the protocol's own site.
+ * `solo`: protocols Bree can never cash out (Volo settles withdrawals up to
+ *   24 hours later; Bucket, Typus and AlphaFi keep deposits under the wallet
+ *   address with nothing that says which part is Bree's). Bree uses them only
+ *   when they win, and alone: a card that holds one holds just that one
+ *   position, with no other of them in it.
+ *     "alone": a plain one-step deposit only (Bucket, Typus, AlphaFi)
+ *     "end":   a plain deposit, or the last deposit of a loop (Volo)
+ *     null:    no limit
  */
 
 export interface BuildSupport {
@@ -39,6 +47,7 @@ export interface ProtocolInfo {
   collateralEarns: boolean;
   sdk: string;
   cashOut: boolean;
+  solo: "alone" | "end" | null;
 }
 
 const LEND: BuildSupport = { supplyCoin: true, supplyFromWallet: false, borrow: true };
@@ -57,11 +66,14 @@ function p(
   sdk: string,
   collateralEarns = true,
 ): ProtocolInfo {
-  return { id, name, mark, color, icon: `/protocols/${id}.png`, llamaSlugs, canBorrow, build, collateralEarns, sdk, cashOut: CASH_OUT.has(id) };
+  return { id, name, mark, color, icon: `/protocols/${id}.png`, llamaSlugs, canBorrow, build, collateralEarns, sdk, cashOut: CASH_OUT.has(id), solo: SOLO[id] ?? null };
 }
 
 /** Protocols with withdraw and repay builders (src/server/ptb/protocols). */
 const CASH_OUT = new Set(["suilend", "navi", "scallop"]);
+
+/** Protocols Bree uses only alone (see `solo` above). */
+const SOLO: Record<string, "alone" | "end"> = { volo: "end", bucket: "alone", typus: "alone", alphafi: "alone" };
 
 export const PROTOCOLS: readonly ProtocolInfo[] = [
   // Lending markets

@@ -23,7 +23,7 @@ export async function buildUnwindTransaction(plan: UnwindPlan, routeId: string, 
   const grpc = suiClient();
   const tx = new Transaction();
   tx.setSender(owner);
-  // The route's own accounts: builders act on these and on nothing else in the wallet.
+  // The accounts the route used: builders act on these and on nothing else in the wallet.
   const ctx: BuildContext = { tx, sender: owner, grpc, cache: new Map(), finally: [], current: null, details: [], accounts };
 
   try {
