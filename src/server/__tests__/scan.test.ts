@@ -3,6 +3,21 @@ import { optimize } from "@/server/optimizer";
 import { NATIVE_USDC_COIN_TYPE } from "@/server/optimizer/config";
 import { scanAllSources } from "@/server/sources/scan";
 
+// The protocols' own readers: NAVI answers, Scallop fails (so it falls back
+// to DefiLlama), Volo answers with nothing.
+vi.mock("@/server/sources/protocols", () => ({
+  PROTOCOL_READERS: {
+    navi: async () => [
+      { protocolId: "navi", asset: "USDC", coinType: "0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC", supplyApy: 7.1, borrowApy: 6.2, maxLtv: 0.8, liqThreshold: 0.85, tvlUsd: 3e7, availableUsd: 1e7, priceUsd: 1, iconUrl: "https://example.com/usdc.png", source: "navi" },
+      { protocolId: "navi", asset: "SUI", coinType: "0x2::sui::SUI", supplyApy: 4.2, borrowApy: 2.4, maxLtv: 0.75, liqThreshold: 0.8, tvlUsd: 5e7, availableUsd: 4e7, priceUsd: 3.5, source: "navi" },
+    ],
+    scallop: async () => {
+      throw new Error("indexer unreachable");
+    },
+    volo: async () => [],
+  },
+}));
+
 const SUI = "0x2::sui::SUI";
 const USDT = "0x375f70cf2ae4c00bf37117d0c85a2c71545e6ee05c4a5c7d282cd66a4504b068::usdt::USDT";
 
@@ -30,7 +45,10 @@ function respond(url: string): unknown {
   if (url.includes("/prices/current/")) return { coins: { "coingecko:sui": { price: 3.5 }, "coingecko:usd-coin": { price: 1 }, "coingecko:tether": { price: 1 } } };
   if (url.includes("/chart/")) {
     const series = (vol: number) => ({ prices: Array.from({ length: 61 }, (_, i) => ({ price: 3.5 * Math.exp(Math.sin(i) * vol) })) });
-    return { coins: { "coingecko:sui": series(0.05), "coingecko:usd-coin": series(0.0005), "coingecko:tether": series(0.0008) } };
+    // One coin per request, as fetchDailyPrices asks for them.
+    const id = decodeURIComponent(url.split("/chart/")[1].split("?")[0]);
+    const all: Record<string, unknown> = { "coingecko:sui": series(0.05), "coingecko:usd-coin": series(0.0005), "coingecko:tether": series(0.0008) };
+    return { coins: id in all ? { [id]: all[id] } : {} };
   }
   throw new Error(`unexpected ${url}`);
 }
@@ -41,22 +59,30 @@ describe("scanAllSources", () => {
   it("reads every protocol, prices and volatility, and feeds the optimizer", async () => {
     vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(respond(String(url))), { status: 200 }));
     const scan = await scanAllSources();
-    expect(scan.markets.filter((m) => m.protocolId === "navi")).toHaveLength(3);
+    // NAVI from its own reader, not DefiLlama's three pools.
+    expect(scan.markets.filter((m) => m.protocolId === "navi").map((m) => m.source)).toEqual(["navi", "navi"]);
+    expect(scan.sources.find((s) => s.id === "navi")).toMatchObject({ ok: true, via: "protocol", markets: 2 });
+    // Suilend has no reader: DefiLlama.
     expect(scan.markets.filter((m) => m.protocolId === "suilend")).toHaveLength(3);
+    expect(scan.sources.find((s) => s.id === "suilend")).toMatchObject({ ok: true, via: "defillama" });
+    // Scallop's reader failed: DefiLlama, with the reason logged.
+    expect(scan.sources.find((s) => s.id === "scallop")).toMatchObject({ ok: true, via: "defillama", fallbackReason: "indexer unreachable" });
     expect(scan.markets.every((m) => m.priceUsd !== null)).toBe(true);
+    // CoinGecko isn't stubbed, so volatility comes from DefiLlama, and says so.
     expect(scan.vols.SUI).toBeGreaterThan(scan.vols.USDC);
-    expect(scan.sources.find((s) => s.id === "scallop")).toMatchObject({ ok: true, markets: 0 });
+    expect(scan.volSources.SUI).toBe("defillama");
+    expect(scan.sources.find((s) => s.id === "coingecko:history")).toMatchObject({ ok: false });
     expect(Object.keys(scan.timings)).toEqual(expect.arrayContaining(["shared", "protocols", "prices", "total"]));
 
     const baskets = optimize(scan.markets, scan.vols, 30);
-    expect(baskets.low?.legs.length).toBeGreaterThan(0);
-    expect(baskets.mid?.legs.length).toBeGreaterThan(0);
+    expect(Object.values(baskets).some((b) => b && b.legs.length > 0)).toBe(true);
   }, 20_000);
 
-  it("reports a failed shared source and returns no markets instead of throwing", async () => {
+  it("keeps the protocols' own markets when DefiLlama is down", async () => {
     vi.stubGlobal("fetch", async () => new Response("nope", { status: 503 }));
     const scan = await scanAllSources();
-    expect(scan.markets).toEqual([]);
     expect(scan.sources[0]).toMatchObject({ id: "defillama:pools", ok: false });
+    expect(scan.markets.map((m) => m.protocolId)).toEqual(["navi", "navi"]);
+    expect(scan.sources.find((s) => s.id === "suilend")).toMatchObject({ ok: false });
   });
 });

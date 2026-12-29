@@ -1,19 +1,19 @@
 import { protocolById } from "@/lib/protocols";
-import type { Leg, LegStep, Market, RiskLevel } from "@/lib/types";
+import type { Leg, LegStep, Market } from "@/lib/types";
 import {
-  BASKETS,
   DEFAULT_LT_BUFFER,
   DEFAULT_VOL,
   DOLLAR_STABLES,
   FALLBACK_VOL,
   FEES_APY_PER_BORROW,
-  MAJORS,
+  LEVERAGE_FRACTIONS,
+  MAX_BORROW_HOPS,
   MAX_SANE_APY,
   MIN_TVL_USD,
   NATIVE_USDC_COIN_TYPE,
   TOP_PER_PROTOCOL,
 } from "./config";
-import { liquidationProbability, loopNetApy, pairVolatility } from "./math";
+import { liquidationProbability, pairVolatility } from "./math";
 
 /**
  * Candidate generation in three passes, never brute force:
@@ -21,11 +21,16 @@ import { liquidationProbability, loopNetApy, pairVolatility } from "./math";
  *   1. filter   drop thin, broken or incomplete markets
  *   2. prune    keep the top few supply markets per asset and the cheapest
  *               few borrow markets per protocol
- *   3. combine  pair each USDC collateral market with its pruned borrows and
- *               the pruned places to supply that borrow
+ *   3. combine  from each starting market, every plain deposit and every
+ *               chain of up to MAX_BORROW_HOPS borrows, at each leverage
+ *               level in LEVERAGE_FRACTIONS
  *
- * With 12 protocols and TOP_PER_PROTOCOL = 3 this is a few hundred legs at
- * most, however many markets the scan returns.
+ * A position is a chain like
+ *
+ *   supply S on A -> borrow Y on A -> supply Y on B -> borrow Z on B -> supply Z on C
+ *
+ * of any length from one step (a plain deposit) up. The cards are picked later
+ * (index.ts) from one shared set of positions.
  */
 
 const BORROW_LIQUIDITY_FLOOR_USD = 10_000;
@@ -123,83 +128,97 @@ function prices(markets: Market[]): Record<string, number> {
   return out;
 }
 
-/** Does a leg over these assets fit the basket's rules? */
-export function fitsBasket(risk: RiskLevel, assets: string[]): boolean {
-  const rules = BASKETS[risk];
-  const stable = assets.map((a) => DOLLAR_STABLES.has(a));
-  if (rules.stableOnly && stable.some((s) => !s)) return false;
-  if (rules.needsVolatile && stable.every(Boolean)) return false;
-  if (rules.majorsOnly && assets.some((a, i) => !stable[i] && !MAJORS.has(a))) return false;
-  return true;
+/** Liquidation threshold for an asset used as collateral on a market. */
+function thresholdOf(m: Market): number | null {
+  if (!m.maxLtv || m.maxLtv <= 0) return null;
+  return m.liqThreshold ?? Math.min(0.95, m.maxLtv + DEFAULT_LT_BUFFER);
 }
 
-/** Pass 3: build every leg allowed by one basket's rules, starting from `start`. */
-export function combineLegs(
-  risk: RiskLevel,
-  start: string,
-  markets: Market[],
-  vols: Record<string, number>,
-  horizonDays: number,
-): Leg[] {
-  const rules = BASKETS[risk];
+/** What a supply earns on Bree's books: 0 where collateral earns nothing and it is collateral. */
+function earns(m: Market, asCollateral: boolean): number {
+  return asCollateral && !protocolById(m.protocolId).collateralEarns ? 0 : m.supplyApy;
+}
+
+interface Hop {
+  /** Market the collateral sits in (also where the borrow happens). */
+  collateral: Market;
+  borrow: Market;
+  ltv: number;
+  liqRisk: number;
+}
+
+/**
+ * Every position starting from token `start`. Net APY per 1 of capital:
+ *
+ *   plain:   sA
+ *   1 hop:   sA' + l1 (sB - bA) - fee
+ *   2 hops:  sA' + l1 (sB' - bA) + l1 l2 (sC - bB) - 2 fee
+ *
+ * where s' is the supply rate counted as collateral (0 on Scallop) and l is
+ * the LTV used on each hop (a fraction of that market's max LTV). Each hop
+ * is its own lending position with its own liquidation risk; the position's
+ * risk is the chance that any hop is liquidated, 1 - prod(1 - p_hop).
+ */
+export function generatePositions(start: string, markets: Market[], vols: Record<string, number>, horizonDays: number): Leg[] {
   const filtered = filterMarkets(markets);
   const supplies = pruneSupplies(filtered);
   const borrows = pruneBorrows(filtered, supplies);
-  const legs: Leg[] = [];
+  const out: Leg[] = [];
 
-  if (rules.allowPlainSupply && fitsBasket(risk, [start])) {
-    for (const a of (supplies.get(start) ?? []).filter((m) => isStartMarket(m, start))) {
-      const steps: LegStep[] = [{ kind: "supply", protocolId: a.protocolId, asset: a.asset, coinType: a.coinType, ratio: 1 }];
-      legs.push({
-        id: `${risk}:${start}:${a.protocolId}:supply`,
-        steps,
-        netApy: a.supplyApy,
-        liqRisk: 0,
-        leverage: 1,
-        ltvUsed: 0,
-        pricesUsd: prices([a]),
-        buildable: isBuildable(steps),
-      });
-    }
-  }
+  const finish = (head: Market, hops: Hop[], tail: Market | null) => {
+    // tail: where the last borrowed coin is supplied (null for a plain deposit).
+    const steps: LegStep[] = [{ kind: "supply", protocolId: head.protocolId, asset: head.asset, coinType: head.coinType, ratio: 1 }];
+    let scale = 1;
+    let apy = earns(head, hops.length > 0);
+    let survive = 1;
+    const used: Market[] = [head];
+    hops.forEach((hop, i) => {
+      scale *= hop.ltv;
+      steps.push({ kind: "borrow", protocolId: hop.borrow.protocolId, asset: hop.borrow.asset, coinType: hop.borrow.coinType, ratio: scale });
+      const next = i + 1 < hops.length ? hops[i + 1].collateral : tail!;
+      steps.push({ kind: "supply", protocolId: next.protocolId, asset: next.asset, coinType: next.coinType, ratio: scale });
+      apy += scale * (earns(next, i + 1 < hops.length) - (hop.borrow.borrowApy ?? 0)) - FEES_APY_PER_BORROW;
+      survive *= 1 - hop.liqRisk;
+      used.push(hop.borrow, next);
+    });
+    const id = steps.map((s) => `${s.kind[0]}:${s.protocolId}:${s.asset}`).join(">") + (hops.length ? `@${hops.map((h) => h.ltv.toFixed(3)).join(",")}` : "");
+    out.push({
+      id,
+      steps,
+      netApy: apy,
+      liqRisk: 1 - survive,
+      leverage: 1 + hops.reduce((acc, _h, i) => acc + hops.slice(0, i + 1).reduce((p, h) => p * h.ltv, 1), 0),
+      ltvUsed: hops[0]?.ltv ?? 0,
+      pricesUsd: prices(used),
+      buildable: isBuildable(steps),
+    });
+  };
 
-  for (const a of filtered.filter((m) => isStartMarket(m, start))) {
-    if (!protocolById(a.protocolId).canBorrow || !a.maxLtv || a.maxLtv <= 0) continue;
-    for (const y of borrows.get(a.protocolId) ?? []) {
-      // Borrowing what you supplied is a pure rate bet, not a loop.
-      if (y.asset === start || !fitsBasket(risk, [start, y.asset])) continue;
-
-      const ltv = rules.ltvOfMax * a.maxLtv;
-      const lt = a.liqThreshold ?? Math.min(0.95, a.maxLtv + DEFAULT_LT_BUFFER);
-      const sigma = pairVolatility(volatilityOf(start, vols), volatilityOf(y.asset, vols));
-      const liqRisk = liquidationProbability({ ltvUsed: ltv, liqThreshold: lt, sigmaAnnual: sigma, horizonDays });
-
-      for (const b of supplies.get(y.asset) ?? []) {
-        if (b.protocolId === a.protocolId) continue;
-        const steps: LegStep[] = [
-          { kind: "supply", protocolId: a.protocolId, asset: a.asset, coinType: a.coinType, ratio: 1 },
-          { kind: "borrow", protocolId: a.protocolId, asset: y.asset, coinType: y.coinType, ratio: ltv },
-          { kind: "supply", protocolId: b.protocolId, asset: y.asset, coinType: y.coinType, ratio: ltv },
-        ];
-        legs.push({
-          id: `${risk}:${start}:${a.protocolId}:${y.asset}:${b.protocolId}`,
-          steps,
-          netApy: loopNetApy({
-            // Some protocols (Scallop) keep collateral out of the lending pool: it earns nothing.
-            supplyA: protocolById(a.protocolId).collateralEarns ? a.supplyApy : 0,
-            borrowA: y.borrowApy ?? 0,
-            supplyB: b.supplyApy,
-            ltv,
-            feesApy: FEES_APY_PER_BORROW,
-          }),
-          liqRisk,
-          leverage: 1 + ltv,
-          ltvUsed: ltv,
-          pricesUsd: prices([a, y, b]),
-          buildable: isBuildable(steps),
-        });
+  const extend = (head: Market, hops: Hop[], collateral: Market, seen: Set<string>) => {
+    if (hops.length >= MAX_BORROW_HOPS) return;
+    if (!protocolById(collateral.protocolId).canBorrow) return;
+    const lt = thresholdOf(collateral);
+    if (!lt || !collateral.maxLtv) return;
+    for (const y of borrows.get(collateral.protocolId) ?? []) {
+      // Borrowing the asset you just supplied is a pure rate bet, not a loop.
+      if (y.asset === collateral.asset || seen.has(y.asset)) continue;
+      const sigma = pairVolatility(volatilityOf(collateral.asset, vols), volatilityOf(y.asset, vols));
+      for (const fraction of LEVERAGE_FRACTIONS) {
+        const ltv = fraction * collateral.maxLtv;
+        const hop: Hop = { collateral, borrow: y, ltv, liqRisk: liquidationProbability({ ltvUsed: ltv, liqThreshold: lt, sigmaAnnual: sigma, horizonDays }) };
+        for (const b of supplies.get(y.asset) ?? []) {
+          if (b.protocolId === collateral.protocolId) continue;
+          const chain = [...hops, hop];
+          finish(head, chain, b);
+          extend(head, chain, b, new Set([...seen, y.asset]));
+        }
       }
     }
+  };
+
+  for (const a of (supplies.get(start) ?? []).filter((m) => isStartMarket(m, start))) {
+    finish(a, [], null);
+    extend(a, [], a, new Set([start]));
   }
-  return legs;
+  return out;
 }

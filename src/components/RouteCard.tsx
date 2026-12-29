@@ -7,25 +7,23 @@ import { ProtocolStack, routeProtocols, TokenBadge, TokenIcon } from "./Protocol
 
 /**
  * One risk card. The whole card is the button.
+ * Only routes that exist get a card (the page hides a missing one).
  * Row 1: risk label, arrow. Row 2: the starting token (what you put in) on
  * the left, the protocols the route uses on the right. Row 3: APY and
  * liquidation risk. On phones CSS turns it into a small rounded pill.
  */
-export function RouteCard({ risk, route, onPick }: { risk: RiskLevel; route: BasketRoute | null; onPick: (risk: RiskLevel) => void }) {
+export function RouteCard({ risk, route, onPick }: { risk: RiskLevel; route: BasketRoute; onPick: (risk: RiskLevel) => void }) {
   const style = BASKET_STYLE[risk];
-  const ids = route ? routeProtocols(route.legs.flatMap((l) => l.steps)) : [];
-  const apy = route ? formatPct(route.apy) : "n/a";
-  const liq = route ? formatRisk(route.liqRisk) : "n/a";
-  const aria = route
-    ? `${style.label}: put in ${route.startAsset}, ${apy} APY, ${liq} liquidation risk. Uses ${ids.map((id) => protocolById(id).name).join(", ")}.`
-    : `${style.label}: no route right now.`;
+  const ids = routeProtocols(route.legs.flatMap((l) => l.steps));
+  const apy = formatPct(route.apy);
+  const liq = formatRisk(route.liqRisk);
+  const aria = `${style.label}: put in ${route.startAsset}, ${apy} APY, ${liq} liquidation risk. Uses ${ids.map((id) => protocolById(id).name).join(", ")}.`;
   return (
     <button
       type="button"
       className="route-card glass"
       style={{ background: cardTint(style.rgb) }}
       onClick={() => onPick(risk)}
-      disabled={!route}
       aria-label={aria}
     >
       <svg aria-hidden="true" className="card-grain">
@@ -41,21 +39,17 @@ export function RouteCard({ risk, route, onPick }: { risk: RiskLevel; route: Bas
           {style.label.split(" ")[0]}
           <span className="wide-only">&nbsp;risk</span>
         </span>
-        {route ? (
-          <span className="pill-token">
-            <TokenIcon symbol={route.startAsset} size={16} />
-          </span>
-        ) : null}
+        <span className="pill-token">
+          <TokenIcon symbol={route.startAsset} size={16} />
+        </span>
         <span className="card-arrow">
-          <ArrowRight width={15} height={15} strokeWidth={1.8} />
+          <ArrowRight width={12} height={12} strokeWidth={1.8} />
         </span>
       </span>
-      {route ? (
-        <span className="card-route">
-          <TokenBadge symbol={route.startAsset} />
-          <ProtocolStack ids={ids} />
-        </span>
-      ) : null}
+      <span className="card-route">
+        <TokenBadge symbol={route.startAsset} />
+        <ProtocolStack ids={ids} />
+      </span>
       <span className="card-nums">
         <span>
           <span className="cap">APY</span>

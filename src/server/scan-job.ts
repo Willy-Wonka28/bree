@@ -1,7 +1,8 @@
 import "server-only";
 import type { RouteSnapshot } from "@/lib/types";
 import { HORIZON_DAYS } from "./optimizer/config";
-import { optimize } from "./optimizer";
+import { optimizeAll } from "./optimizer";
+import { cardTokens, onChainIcon, resolveTokenIcons } from "./sources/icons";
 import { scanAllSources } from "./sources/scan";
 import { writeSnapshot } from "./store";
 
@@ -14,7 +15,8 @@ export async function runScanJob(): Promise<{ written: boolean; snapshot: RouteS
   const started = Date.now();
   const scan = await scanAllSources();
   const t = Date.now();
-  const baskets = optimize(scan.markets, scan.vols, HORIZON_DAYS);
+  const { baskets, notes, diagnostics } = optimizeAll(scan.markets, scan.vols, HORIZON_DAYS);
+  const tokenIcons = await resolveTokenIcons(cardTokens(Object.values(baskets)), scan.markets, onChainIcon);
   const generatedAt = new Date().toISOString();
   const snapshot: RouteSnapshot = {
     version: 1,
@@ -23,6 +25,10 @@ export async function runScanJob(): Promise<{ written: boolean; snapshot: RouteS
     sample: false,
     horizonDays: HORIZON_DAYS,
     baskets,
+    notes,
+    diagnostics,
+    tokenIcons,
+    volSources: scan.volSources,
     sources: scan.sources,
     timings: { ...scan.timings, optimize: Date.now() - t },
   };
@@ -35,7 +41,13 @@ export async function runScanJob(): Promise<{ written: boolean; snapshot: RouteS
       event: "scan_finished",
       written,
       markets: scan.markets.length,
-      failedSources: scan.sources.filter((s) => !s.ok).map((s) => s.id),
+      failedSources: scan.sources.filter((s) => !s.ok).map((s) => `${s.id}: ${(s.error ?? "").slice(0, 80)}`),
+      ratesFrom: Object.fromEntries(scan.sources.filter((s) => s.via).map((s) => [s.id, s.fallbackReason ? `${s.via} (protocol failed: ${s.fallbackReason.slice(0, 60)})` : s.via])),
+      volSources: scan.volSources,
+      tiers: Object.fromEntries(
+        Object.entries(baskets).map(([risk, r]) => [risk, r ? { apy: Math.round(r.apy * 10) / 10, liqRisk: Math.round(r.liqRisk * 1000) / 10, positions: r.legs.length } : null]),
+      ),
+      diagnostics,
       timings: snapshot.timings,
     }),
   );

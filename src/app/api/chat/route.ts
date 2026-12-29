@@ -1,4 +1,4 @@
-import { chatReply, type ChatMessage } from "@/server/llm";
+import { chatReply, DEFAULT_MODEL, modelLabel, type ChatMessage } from "@/server/llm";
 import { readSnapshot } from "@/server/store";
 import { RISK_LEVELS, type RiskLevel } from "@/lib/types";
 
@@ -25,5 +25,7 @@ export async function POST(request: Request) {
   const snapshot = await readSnapshot();
   // The page splits a plan on this snapshot; /api/ptb checks everything again before building.
   const { reply, source, plan } = await chatReply(messages, snapshot, focus);
-  return Response.json({ reply, source, ...(plan ? { plan: { ...plan, snapshotId: snapshot.id } } : {}) });
+  // For the small line under the reply: which model wrote it, or that code did.
+  const model = source === "model" ? modelLabel(process.env.OPENROUTER_MODEL?.trim() || DEFAULT_MODEL) : null;
+  return Response.json({ reply, source, model, ...(plan ? { plan: { ...plan, snapshotId: snapshot.id } } : {}) });
 }

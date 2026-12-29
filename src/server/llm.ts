@@ -27,9 +27,10 @@ import { MAX_CAPITAL_UNITS, MIN_LEG_UNITS, UNITS_PER_TOKEN } from "@/lib/allocat
  * - a short timeout and a timing log line per call (event "chat_timing").
  */
 
-const DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free";
+export const DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free";
 const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
 const CHAT_TIMEOUT_MS = 20_000;
+const DECIDER_TIMEOUT_MS = 8_000;
 const MAX_HISTORY = 12;
 
 export interface ChatMessage {
@@ -37,7 +38,17 @@ export interface ChatMessage {
   text: string;
 }
 
-export const SYSTEM_PROMPT = `You are Bree, a yield guide for Sui. You live on a page that shows three routes: low, mid and high risk. Each route starts from one token the user puts in (its "youPutIn", like USDC or SUI) and splits it across a few positions on Sui lending protocols.
+/** "nvidia/nemotron-3.5-lightning:free" -> "Nemotron 3.5 Lightning", for the meta line under a reply. */
+export function modelLabel(model: string): string {
+  const name = (model.split("/").pop() ?? model).replace(/:.*$/, "");
+  return name
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((w) => (/^\d/.test(w) ? w : w[0].toUpperCase() + w.slice(1)))
+    .join(" ");
+}
+
+export const SYSTEM_PROMPT = `You are Bree, a yield guide for Sui. You live on a page that shows up to three routes: low, mid and high risk (only the ones get_routes returns exist right now; if stillScanning is true there are none yet, so say Bree is still scanning for yield opportunities). Each route starts from one token the user puts in (its "youPutIn", like USDC or SUI) and splits it across a few positions on Sui lending protocols.
 
 Personality: light, cheeky, quick. Think a friendly Grok: a dry joke when it fits, never at the user's expense. Plain words, normal sentence case. No emojis. No dashes as punctuation.
 
@@ -50,8 +61,10 @@ Facts: every number you say must come from the get_routes result. Never invent a
 Getting someone into a route: you lead this like a normal conversation, never like a form.
 - To build a plan you need two things: which route (low, mid or high) and how much of that route's starting token ("youPutIn") they're putting in.
 - If one is missing, ask for it in one short line. If they say "low risk", ask how much. If they say "300", ask which route, unless the chat already makes it clear.
-- If the amount's unit doesn't match the route's starting token (they said dollars and the route starts from SUI), ask how much of that token they mean. Never convert it yourself.
-- Once both are clear from the conversation, call show_plan with the route, the amount and the token. Don't ask "are you sure" first: the plan you show is the confirmation, and they still have to sign it. In the same reply, write one short line to go above it, like "Here's exactly how your 300 USDC will move. Sign it if you're happy." Never write the split, amounts per protocol or any step yourself: the plan shows them.
+- Dollars count as USDC or USDT. If the amount's unit doesn't match the route's starting token (they said dollars and the route starts from SUI), ask how much of that token they mean. Never convert it yourself.
+- Once both are clear from the conversation, call show_plan with the route, the amount and the token. Don't ask "are you sure" first: the plan you show is the confirmation, and they still have to sign it.
+- When you call show_plan, your text is only the one line that sits above the plan, like "Here's exactly how your 300 USDC will move. Sign it once the test run passes." Nothing else: no list of routes, no positions, no APYs, no split, no steps. The plan on screen shows all of that.
+- If you can't call tools for some reason, end your reply with this line instead, exactly in this form: PLAN: low 300 USDC
 - They can change their mind any time (another route, another amount). When the new pair is clear, call show_plan again.
 - Off-topic chat is fine. Answer it and don't push them back to money.
 - get_routes has already run for this message; don't call it again. You can't move money or sign anything, and you never ask for keys or seed phrases.
@@ -119,6 +132,46 @@ export function checkPlanArgs(raw: unknown, snapshot: RouteSnapshot): { plan: Pl
   return { plan: { risk, units } };
 }
 
+/** Number words, so "three hundred dollars" counts as an amount for the plan check. */
+const AMOUNT_HINT = /\d|\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|hundred|thousand|grand|million|k)\b/i;
+
+/**
+ * Finds a plan the model wrote as text instead of a real tool call: the
+ * "PLAN: low 300 USDC" line it's told to use as a fallback, or a show_plan
+ * call printed into the message. Returns the arguments and the text without them.
+ */
+export function planFromText(text: string): { args: Record<string, unknown> | null; rest: string } {
+  const marker = /^\s*PLAN:\s*(low|mid|high)\s+([\d,]*\.?\d+)\s*([A-Za-z]{2,10})?\s*$/im.exec(text);
+  if (marker) {
+    return {
+      args: { risk: marker[1].toLowerCase(), amount: Number(marker[2].replace(/,/g, "")), ...(marker[3] ? { token: marker[3] } : {}) },
+      rest: text.replace(marker[0], "").trim(),
+    };
+  }
+  const printed = /(<tool_call>)?\s*(\{[^{}]*"name"\s*:\s*"show_plan"[^{}]*\{[^{}]*\}[^{}]*\})\s*(<\/tool_call>)?/.exec(text);
+  if (printed) {
+    try {
+      const call = JSON.parse(printed[2]) as { arguments?: unknown; parameters?: unknown };
+      const args = (call.arguments ?? call.parameters) as Record<string, unknown> | undefined;
+      if (args && typeof args === "object") return { args, rest: text.replace(printed[0], "").trim() };
+    } catch {
+      // Not a parsable call: leave the text as it is.
+    }
+  }
+  return { args: null, rest: text };
+}
+
+/**
+ * The line above an open plan: the model's first sentence or line, if it's
+ * a short statement. A list, a question or a long reply gives way to a line
+ * from code, so the plan never sits under a wall of route data.
+ */
+export function leadLine(text: string, plan: PlanAction, snapshot: RouteSnapshot): string {
+  const first = text.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  if (!first || /^[-*•]/.test(first) || first.endsWith("?") || first.endsWith(":") || first.length > 180) return planLead(plan, snapshot);
+  return first;
+}
+
 /** The line above the plan when the model didn't write one (or wrote a wrong number). */
 export function planLead(plan: PlanAction, snapshot: RouteSnapshot): string {
   const token = snapshot.baskets[plan.risk]?.startAsset ?? "";
@@ -147,7 +200,9 @@ export function routesToolResult(snapshot: RouteSnapshot, focus: RiskLevel | nul
     sampleData: snapshot.sample,
     liquidationHorizonDays: snapshot.horizonDays,
     userIsLookingAt: focus,
-    routes: Object.fromEntries(RISK_LEVELS.map((risk) => [risk, describeRoute(snapshot.baskets[risk])])),
+    // Only the routes that exist right now. A missing one isn't on the page either.
+    routes: Object.fromEntries(RISK_LEVELS.filter((risk) => snapshot.baskets[risk]).map((risk) => [risk, describeRoute(snapshot.baskets[risk])])),
+    stillScanning: RISK_LEVELS.every((risk) => !snapshot.baskets[risk]),
   };
 }
 
@@ -197,17 +252,109 @@ export interface ChatOptions {
   fetchImpl?: typeof fetch;
 }
 
+interface ModelMessage {
+  content?: string | null;
+  tool_calls?: Array<{ function?: { name?: string; arguments?: string } }>;
+}
+
+interface Settings {
+  apiKey: string;
+  model: string;
+  baseUrl: string;
+  fetchImpl: typeof fetch;
+}
+
+/** One OpenRouter chat completion. Throws on HTTP errors so callers can log and fall back. */
+async function complete(settings: Settings, body: Record<string, unknown>, timeoutMs: number) {
+  const res = await settings.fetchImpl(`${settings.baseUrl}/chat/completions`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${settings.apiKey}`,
+      "Content-Type": "application/json",
+      "X-Title": "Bree",
+      ...(process.env.OPENROUTER_SITE_URL?.trim() ? { "HTTP-Referer": process.env.OPENROUTER_SITE_URL.trim() } : {}),
+    },
+    body: JSON.stringify({
+      model: settings.model,
+      reasoning: { effort: process.env.OPENROUTER_REASONING_EFFORT?.trim() || "none" },
+      provider: { require_parameters: true },
+      ...body,
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) {
+    const providerError = (await res.text().catch(() => "")).slice(0, 300);
+    throw Object.assign(new Error("provider"), { status: res.status, providerError });
+  }
+  return (await res.json()) as {
+    choices?: Array<{ message?: ModelMessage }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
+  };
+}
+
+export const DECIDER_PROMPT = `You read a chat between a user and Bree, a Sui yield app with three routes (low, mid, high risk). Decide one thing: has the user, by their latest message read together with the conversation, settled both a route and an amount for Bree to set up now?
+
+Reply with JSON only, no other text:
+{"plan": {"risk": "low" | "mid" | "high", "amount": <number>, "token": "<the route's starting token>"}}
+or
+{"plan": null}
+
+Rules:
+- Only the user's own words count. Bree's suggestions don't settle anything.
+- Words count as numbers: "three hundred dollars" is 300.
+- Dollars count as USDC or USDT. If the unit doesn't match the route's starting token in any other way, reply {"plan": null}.
+- If a line says "(Showed the plan: ...)" with the same route and amount, and the user hasn't asked to change it, reply {"plan": null}.
+- If the latest message is a question, small talk, or leaves the route or the amount unclear, reply {"plan": null}.`;
+
+/**
+ * Second opinion, used only when the chat reply opened no plan: a short,
+ * temperature 0 call that reads the conversation and says whether a route
+ * and an amount are settled. The free endpoint sometimes answers in text
+ * when it should call show_plan; this keeps the review opening anyway,
+ * without any keyword rules in code.
+ */
+async function decidePlan(settings: Settings, recent: ChatMessage[], snapshot: RouteSnapshot): Promise<Record<string, unknown> | null> {
+  const routes = RISK_LEVELS.map((risk) => {
+    const route = snapshot.baskets[risk];
+    return route ? `${risk}: starts from ${route.startAsset}, at least ${route.legs.length} ${route.startAsset}` : `${risk}: not available`;
+  }).join("\n");
+  const transcript = recent.map((m) => `${m.role === "user" ? "User" : "Bree"}: ${m.text.slice(0, 600)}`).join("\n");
+  const data = await complete(
+    settings,
+    {
+      messages: [
+        { role: "system", content: DECIDER_PROMPT },
+        { role: "user", content: `Routes:\n${routes}\n\nConversation:\n${transcript}` },
+      ],
+      temperature: 0,
+      max_tokens: 80,
+    },
+    DECIDER_TIMEOUT_MS,
+  );
+  const text = data.choices?.[0]?.message?.content ?? "";
+  const json = /\{[\s\S]*\}/.exec(text)?.[0];
+  if (!json) return null;
+  try {
+    const parsed = JSON.parse(json) as { plan?: Record<string, unknown> | null };
+    return parsed.plan && typeof parsed.plan === "object" ? parsed.plan : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function chatReply(
   history: ChatMessage[],
   snapshot: RouteSnapshot,
   focus: RiskLevel | null,
   options: ChatOptions = {},
 ): Promise<{ reply: string; source: "model" | "fallback"; plan?: PlanAction }> {
-  const apiKey = options.apiKey ?? process.env.OPENROUTER_API_KEY?.trim() ?? "";
-  const model = options.model ?? (process.env.OPENROUTER_MODEL?.trim() || DEFAULT_MODEL);
-  const baseUrl = (options.baseUrl ?? (process.env.OPENROUTER_BASE_URL?.trim() || DEFAULT_BASE_URL)).replace(/\/$/, "");
-  const fetchImpl = options.fetchImpl ?? fetch;
-  if (!apiKey) return { reply: fallbackReply(snapshot), source: "fallback" };
+  const settings: Settings = {
+    apiKey: options.apiKey ?? process.env.OPENROUTER_API_KEY?.trim() ?? "",
+    model: options.model ?? (process.env.OPENROUTER_MODEL?.trim() || DEFAULT_MODEL),
+    baseUrl: (options.baseUrl ?? (process.env.OPENROUTER_BASE_URL?.trim() || DEFAULT_BASE_URL)).replace(/\/$/, ""),
+    fetchImpl: options.fetchImpl ?? fetch,
+  };
+  if (!settings.apiKey) return { reply: fallbackReply(snapshot), source: "fallback" };
 
   const started = Date.now();
   const recent = history.slice(-MAX_HISTORY);
@@ -220,75 +367,76 @@ export async function chatReply(
 
   let status = 0;
   try {
-    const res = await fetchImpl(`${baseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "X-Title": "Bree",
-        ...(process.env.OPENROUTER_SITE_URL?.trim() ? { "HTTP-Referer": process.env.OPENROUTER_SITE_URL.trim() } : {}),
-      },
-      body: JSON.stringify({
-        model,
+    const data = await complete(
+      settings,
+      {
         messages,
         tools: [GET_ROUTES_TOOL, SHOW_PLAN_TOOL],
         // get_routes already ran; the model may now call show_plan, or just talk.
         tool_choice: "auto",
         temperature: 0.7,
         max_tokens: 500,
-        reasoning: { effort: process.env.OPENROUTER_REASONING_EFFORT?.trim() || "none" },
-        provider: { require_parameters: true },
-      }),
-      signal: AbortSignal.timeout(CHAT_TIMEOUT_MS),
-    });
-    status = res.status;
-    if (!res.ok) {
-      const providerError = (await res.text().catch(() => "")).slice(0, 300);
-      logTiming({ model, ok: false, status, ms: Date.now() - started, providerError });
-      return { reply: fallbackReply(snapshot), source: "fallback" };
-    }
-    const data = (await res.json()) as {
-      choices?: Array<{
-        message?: { content?: string | null; tool_calls?: Array<{ function?: { name?: string; arguments?: string } }> };
-      }>;
-      usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
-    };
+      },
+      CHAT_TIMEOUT_MS,
+    );
+    status = 200;
     const message = data.choices?.[0]?.message;
-    const text = clean(message?.content ?? "");
-    const invented = inventedPercents(text, allowedPercents(snapshot));
+
+    // Where the plan came from, in order: a real tool call, a plan the model printed as text, then the second opinion.
+    let planSource: "tool" | "text" | "decider" | undefined;
+    let planArgs: unknown = null;
     const call = message?.tool_calls?.find((c) => c.function?.name === "show_plan");
-    let parsedArgs: unknown = null;
     if (call) {
+      planSource = "tool";
       try {
-        parsedArgs = JSON.parse(call.function?.arguments || "{}");
+        planArgs = JSON.parse(call.function?.arguments || "{}");
       } catch {
-        parsedArgs = null;
+        planArgs = {};
       }
     }
-    const checked = call ? checkPlanArgs(parsedArgs, snapshot) : null;
+    const printed = planFromText(message?.content ?? "");
+    if (!planSource && printed.args) {
+      planSource = "text";
+      planArgs = printed.args;
+    }
+    const text = clean(printed.rest);
+    const invented = inventedPercents(text, allowedPercents(snapshot));
+
+    let deciderMs: number | undefined;
+    if (!planSource && recent.some((m) => m.role === "user" && AMOUNT_HINT.test(m.text))) {
+      const t0 = Date.now();
+      planArgs = await decidePlan(settings, recent, snapshot).catch(() => null);
+      deciderMs = Date.now() - t0;
+      if (planArgs) planSource = "decider";
+    }
+    const checked = planSource ? checkPlanArgs(planArgs, snapshot) : null;
+
     logTiming({
-      model,
-      ok: Boolean(text),
+      model: settings.model,
+      ok: Boolean(text) || Boolean(checked),
       status,
       ms: Date.now() - started,
       promptTokens: data.usage?.prompt_tokens,
       completionTokens: data.usage?.completion_tokens,
       reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens,
       invented: invented.length ? invented.join(",") : undefined,
-      toolCall: call ? "show_plan" : undefined,
+      planSource,
+      deciderMs,
       planProblem: checked && "problem" in checked ? checked.problem.slice(0, 80) : undefined,
     });
-    if (checked) {
-      // The plan came through the tool: the server's checks decide, the model's line is only the lead-in.
-      if ("problem" in checked) return { reply: checked.problem, source: "model" };
-      const lead = text && invented.length === 0 ? text : planLead(checked.plan, snapshot);
+
+    if (checked && "plan" in checked) {
+      // The plan opens; only a short line from the model sits above it.
+      const lead = invented.length === 0 ? leadLine(text, checked.plan, snapshot) : planLead(checked.plan, snapshot);
       return { reply: lead, source: "model", plan: checked.plan };
     }
+    // A plan the model asked for but that doesn't hold up becomes a question back.
+    if (checked && "problem" in checked && planSource !== "decider") return { reply: checked.problem, source: "model" };
     if (!text || invented.length > 0) return { reply: fallbackReply(snapshot), source: "fallback" };
     return { reply: text, source: "model" };
   } catch (error) {
-    const name = error instanceof Error ? error.name : "unknown";
-    logTiming({ model, ok: false, status, ms: Date.now() - started, error: name });
+    const e = error as { name?: string; status?: number; providerError?: string };
+    logTiming({ model: settings.model, ok: false, status: e.status ?? status, ms: Date.now() - started, error: e.name, providerError: e.providerError });
     return { reply: fallbackReply(snapshot), source: "fallback" };
   }
 }

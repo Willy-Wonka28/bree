@@ -79,16 +79,33 @@ export async function fetchPrices(ids: string[], signal: AbortSignal): Promise<R
   return out;
 }
 
-/** Daily closes for the last `days` days, per coin id. */
+/**
+ * Daily closes for the last `days` days, per coin id. One request per coin,
+ * in parallel, each with an explicit start: a single bad id (or a slow
+ * chart) used to fail the whole batch on every scan, which left every
+ * liquidation risk on the fallback volatilities. Coins that fail are skipped;
+ * the call only throws when none come back, with the first reason.
+ */
 export async function fetchDailyPrices(ids: string[], days: number, signal: AbortSignal): Promise<Record<string, number[]>> {
   if (ids.length === 0) return {};
-  const payload = await fetchJson<{ coins?: Record<string, { prices?: Array<{ price?: number }> }> }>(
-    `${COINS}/chart/${ids.map(encodeURIComponent).join(",")}?span=${days}&period=1d`,
-    signal,
+  const start = Math.floor(Date.now() / 1000) - days * 86_400;
+  const results = await Promise.allSettled(
+    ids.map(async (id) => {
+      const payload = await fetchJson<{ coins?: Record<string, { prices?: Array<{ price?: number }> }> }>(
+        `${COINS}/chart/${encodeURIComponent(id)}?start=${start}&span=${days}&period=1d&searchWidth=600`,
+        signal,
+      );
+      const coin = payload.coins?.[id] ?? Object.values(payload.coins ?? {})[0];
+      const series = (coin?.prices ?? []).map((p) => Number(p.price)).filter((p) => Number.isFinite(p) && p > 0);
+      if (series.length < 2) throw new Error(`no history for ${id}`);
+      return [id, series] as const;
+    }),
   );
   const out: Record<string, number[]> = {};
-  for (const [id, coin] of Object.entries(payload.coins ?? {})) {
-    out[id] = (coin.prices ?? []).map((p) => Number(p.price)).filter((p) => Number.isFinite(p) && p > 0);
+  for (const r of results) if (r.status === "fulfilled") out[r.value[0]] = r.value[1];
+  if (Object.keys(out).length === 0) {
+    const first = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    throw new Error(`price history failed for every coin: ${String(first?.reason).slice(0, 150)}`);
   }
   return out;
 }

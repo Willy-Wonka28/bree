@@ -1,12 +1,13 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, OpenNewWindow } from "iconoir-react";
+import { ArrowLeft, Check, Copy, OpenNewWindow } from "iconoir-react";
 import { useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/Composer";
 import { ReviewCard, type SignError } from "@/components/ReviewCard";
 import { RichText } from "@/components/RichText";
 import { RouteCard } from "@/components/RouteCard";
+import { TokenIconsProvider } from "@/components/TokenIcons";
 import { Thinking } from "@/components/Thinking";
 import { WalletButton } from "@/components/WalletButton";
 import { Wordmark } from "@/components/Wordmark";
@@ -17,9 +18,16 @@ import { RISK_LEVELS, type RiskLevel, type RouteSnapshot } from "@/lib/types";
 
 type Message =
   | { id: string; role: "user"; text: string }
-  | { id: string; role: "bree"; kind: "text"; text: string; tone?: "error" }
+  | { id: string; role: "bree"; kind: "text"; text: string; tone?: "error"; meta?: ReplyMeta }
   | { id: string; role: "bree"; kind: "review"; risk: RiskLevel; units: number; token: string }
   | { id: string; role: "bree"; kind: "signed"; risk: RiskLevel; digest: string };
+
+/** The small line under a reply: how long it took and who wrote it. */
+interface ReplyMeta {
+  ms: number;
+  /** The model's name, or null when the answer was written by code from the data. */
+  model: string | null;
+}
 
 type Phase = "idle" | "review";
 
@@ -35,6 +43,7 @@ const EMPTY_FLOW: Flow = { risk: null, phase: "idle", allocations: [], reviewId:
 
 interface ChatResponse {
   reply?: string;
+  model?: string | null;
   plan?: { risk: RiskLevel; units: number; snapshotId: string };
 }
 
@@ -57,8 +66,31 @@ function historyText(m: Message): { role: "user" | "bree"; text: string } | null
   return { role: "bree", text: `The ${m.risk} risk route was signed.` };
 }
 
+/** "1.4s · Nemotron 3.5 Lightning · copy" under a reply, small and muted. */
+function ReplyMetaLine({ meta, text }: { meta: ReplyMeta; text: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+    });
+  };
+  return (
+    <div className="reply-meta">
+      <span>{(meta.ms / 1000).toFixed(1)}s</span>
+      <span aria-hidden="true">·</span>
+      <span>{meta.model ?? "Answered from the data"}</span>
+      <span aria-hidden="true">·</span>
+      <button type="button" className="meta-btn" onClick={copy} aria-label="Copy reply">
+        {copied ? <Check width={13} height={13} strokeWidth={1.8} /> : <Copy width={13} height={13} strokeWidth={1.8} />}
+      </button>
+    </div>
+  );
+}
+
 export default function Home() {
   const { data: snapshot, refetch } = useQuery({ queryKey: ["routes"], queryFn: fetchRoutes, refetchInterval: 5 * 60_000 });
+  const liveRisks = RISK_LEVELS.filter((risk) => snapshot?.baskets[risk]);
   const [screen, setScreen] = useState<"home" | "chat">("home");
   const [messages, setMessages] = useState<Message[]>([]);
   const [flow, setFlow] = useState<Flow>(EMPTY_FLOW);
@@ -72,7 +104,7 @@ export default function Home() {
   }, [messages, thinking]);
 
   const push = (...items: Message[]) => setMessages((prev) => [...prev, ...items]);
-  const say = (text: string, tone?: "error") => push({ id: nextId(), role: "bree", kind: "text", text, tone });
+  const say = (text: string, tone?: "error", meta?: ReplyMeta) => push({ id: nextId(), role: "bree", kind: "text", text, tone, meta });
 
   /** Opens the plan the model asked for. The split and every number come from code. */
   const showReview = (risk: RiskLevel, units: number, snap: RouteSnapshot) => {
@@ -89,6 +121,7 @@ export default function Home() {
     const userMessage: Message = { id: nextId(), role: "user", text };
     push(userMessage);
     setThinking(true);
+    const started = performance.now();
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -96,7 +129,7 @@ export default function Home() {
         body: JSON.stringify({ messages: [...messages, userMessage].map(historyText).filter(Boolean).slice(-12), focus: flow.risk }),
       });
       const data = (await res.json().catch(() => ({}))) as ChatResponse;
-      say(data.reply ?? "I lost my train of thought. Try that again?");
+      say(data.reply ?? "I lost my train of thought. Try that again?", undefined, { ms: performance.now() - started, model: data.model ?? null });
       if (data.plan) {
         // The model's plan was checked on the server; split it on the same snapshot.
         const snap = data.plan.snapshotId === snapshot.id ? snapshot : ((await refetch()).data ?? snapshot);
@@ -121,6 +154,7 @@ export default function Home() {
   const goHome = () => setScreen("home");
 
   return (
+    <TokenIconsProvider icons={snapshot?.tokenIcons}>
     <div className="app">
       <header className="nav">
         <button type="button" className="brand" onClick={goHome} aria-label="Bree home">
@@ -137,28 +171,34 @@ export default function Home() {
             in <span className="accent">one tap.</span>
           </h1>
           <p className="lede">Pick how much risk you want. Bree finds the best yield across Sui, shows you every move, and you sign once.</p>
-          <div className="cards">
-            {RISK_LEVELS.map((risk) => (
-              <RouteCard
-                key={risk}
-                risk={risk}
-                route={snapshot?.baskets[risk] ?? null}
-                onPick={(r) => void send(`I want the ${BASKET_STYLE[r].label.toLowerCase()} route`)}
-              />
-            ))}
-          </div>
+          {/* Only the cards that have a route; they stay centred whether there are 3, 2 or 1. */}
+          {liveRisks.length > 0 ? (
+            <div className="cards">
+              {liveRisks.map((risk) => (
+                <RouteCard
+                  key={risk}
+                  risk={risk}
+                  route={snapshot!.baskets[risk]!}
+                  onPick={(r) => void send(`I want the ${BASKET_STYLE[r].label.toLowerCase()} route`)}
+                />
+              ))}
+            </div>
+          ) : snapshot ? (
+            <div className="scanning glass" role="status" aria-live="polite">
+              Scanning for yield opportunities
+              <span className="thinking-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+            </div>
+          ) : null}
           <div className="home-composer">
             <Composer id="ask-home" onSend={(t) => void send(t)} />
           </div>
         </main>
       ) : (
         <main className="chat">
-          <div className="chat-top">
-            <button type="button" className="back" onClick={goHome}>
-              <ArrowLeft width={16} height={16} strokeWidth={1.8} />
-              All routes
-            </button>
-          </div>
           <div className="thread" ref={threadRef} aria-live="polite">
             <div className="thread-inner">
               {messages.map((m) =>
@@ -167,7 +207,8 @@ export default function Home() {
                     {m.text}
                   </div>
                 ) : (
-                  <div key={m.id} className={`bubble bree glass rise${m.kind === "review" ? " wide" : ""}`}>
+                  <div key={m.id} className={`bree-turn rise${m.kind === "review" ? " wide" : ""}`}>
+                  <div className={`bubble bree${m.kind === "review" ? " wide" : ""}`}>
                     {m.kind === "text" ? (
                       <RichText text={m.text} className={m.tone === "error" ? "error" : undefined} />
                     ) : m.kind === "review" && snapshot?.baskets[m.risk] ? (
@@ -203,6 +244,7 @@ export default function Home() {
                       <p className="muted">That route isn&apos;t in the latest update.</p>
                     )}
                   </div>
+                  </div>
                 ),
               )}
               {thinking ? <Thinking /> : null}
@@ -211,12 +253,20 @@ export default function Home() {
           <div className="chat-composer">
             <Composer
               id="ask-chat"
+              size="large"
               busy={thinking}
               onSend={(t) => void send(t)}
+              controls={
+                <button type="button" className="composer-chip" onClick={goHome}>
+                  <ArrowLeft width={14} height={14} strokeWidth={1.8} />
+                  All routes
+                </button>
+              }
             />
           </div>
         </main>
       )}
     </div>
+    </TokenIconsProvider>
   );
 }

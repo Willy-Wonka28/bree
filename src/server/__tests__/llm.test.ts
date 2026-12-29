@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { allowedPercents, chatReply, checkPlanArgs, fallbackReply, inventedPercents, routesToolResult } from "@/server/llm";
-import { sampleSnapshot } from "@/server/sample";
+import { allowedPercents, chatReply, checkPlanArgs, fallbackReply, inventedPercents, planFromText, routesToolResult } from "@/server/llm";
+import { sampleSnapshot } from "@/server/demo/sample";
 
 const snapshot = sampleSnapshot();
 
@@ -100,6 +100,59 @@ describe("show_plan", () => {
   });
 });
 
+/** Answers each call in turn: the chat reply first, then the second opinion. */
+function sequenceFetch(contents: string[]) {
+  const calls: Array<Record<string, unknown>> = [];
+  const impl = (async (_url: string, init: RequestInit) => {
+    calls.push(JSON.parse(String(init.body)));
+    const content = contents[Math.min(calls.length - 1, contents.length - 1)];
+    return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+  }) as unknown as typeof fetch;
+  return { impl, calls };
+}
+
+describe("opening the plan when the model skips the tool", () => {
+  const low = snapshot.baskets.low!;
+  // What the deployed v5 got back for "three hundred dollars!...low risk": the plan line, a dump of every route, no tool call.
+  const v5Reply = `Here's exactly how your 300 ${low.startAsset} will move. Sign it if you're happy.\n- Low: three positions\n- Supply USDC on Volo\nHere's the plan for 300 ${low.startAsset} in the low-risk route:`;
+
+  it("asks for a second opinion and opens the plan, with one line and no route dump", async () => {
+    const { impl, calls } = sequenceFetch([v5Reply, `{"plan": {"risk": "low", "amount": 300, "token": "${low.startAsset}"}}`]);
+    const out = await chatReply([{ role: "user", text: "three hundred dollars!...low risk" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
+    expect(calls).toHaveLength(2);
+    expect(calls[1].temperature).toBe(0);
+    expect(out.plan).toEqual({ risk: "low", units: 300_00 });
+    expect(out.reply).toBe(`Here's exactly how your 300 ${low.startAsset} will move. Sign it if you're happy.`);
+  });
+
+  it("keeps talking when the second opinion says nothing is settled", async () => {
+    const { impl } = sequenceFetch(["Nice, 300 it is. Which route: low, mid or high?", '{"plan": null}']);
+    const out = await chatReply([{ role: "user", text: "I have 300 dollars" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
+    expect(out.plan).toBeUndefined();
+    expect(out.reply).toBe("Nice, 300 it is. Which route: low, mid or high?");
+  });
+
+  it("skips the second opinion when nobody has said an amount", async () => {
+    const { impl, calls } = sequenceFetch(["Low risk it is. How much are you putting in?"]);
+    await chatReply([{ role: "user", text: "I want the low risk route" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reads the PLAN line the model is told to use when it can't call tools", async () => {
+    const { impl, calls } = sequenceFetch([`Here's how your 300 ${low.startAsset} will move.\nPLAN: low 300 ${low.startAsset}`]);
+    const out = await chatReply([{ role: "user", text: "low, 300" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
+    expect(calls).toHaveLength(1);
+    expect(out.plan).toEqual({ risk: "low", units: 300_00 });
+    expect(out.reply).not.toMatch(/PLAN:/);
+  });
+
+  it("reads a show_plan call the model printed as text", () => {
+    const found = planFromText('Here you go <tool_call>{"name": "show_plan", "arguments": {"risk": "mid", "amount": 50, "token": "USDT"}}</tool_call>');
+    expect(found.args).toEqual({ risk: "mid", amount: 50, token: "USDT" });
+    expect(found.rest).toBe("Here you go");
+  });
+});
+
 describe("number guard", () => {
   it("allows the route numbers and flags others", () => {
     const allowed = allowedPercents(snapshot);
@@ -113,5 +166,13 @@ describe("number guard", () => {
     expect(result.userIsLookingAt).toBe("mid");
     expect(result.sampleData).toBe(true);
     expect(Object.keys(result.routes)).toEqual(["low", "mid", "high"]);
+  });
+});
+
+describe("modelLabel", () => {
+  it("turns an OpenRouter id into a short name for the line under a reply", async () => {
+    const { modelLabel } = await import("@/server/llm");
+    expect(modelLabel("nvidia/nemotron-3.5-lightning:free")).toBe("Nemotron 3.5 Lightning");
+    expect(modelLabel("plain")).toBe("Plain");
   });
 });

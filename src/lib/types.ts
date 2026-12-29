@@ -31,6 +31,8 @@ export interface Market {
   /** Liquidity left to borrow, USD. */
   availableUsd: number | null;
   priceUsd: number | null;
+  /** Token logo when the protocol publishes one. */
+  iconUrl?: string | null;
   /** Which source produced the numbers, for the debug report. */
   source: string;
 }
@@ -93,6 +95,10 @@ export interface SourceReport {
   ok: boolean;
   ms: number;
   markets: number;
+  /** Where the numbers came from: the protocol itself, or the DefiLlama fallback. */
+  via?: "protocol" | "defillama";
+  /** Why the protocol's own reader wasn't used, when it fell back. */
+  fallbackReason?: string;
   error?: string;
 }
 
@@ -105,6 +111,19 @@ export interface RouteSnapshot {
   sample: boolean;
   horizonDays: number;
   baskets: Record<RiskLevel, BasketRoute | null>;
+  /** Why a card is empty, in plain words (for example, nothing riskier pays more). */
+  notes?: Partial<Record<RiskLevel, string>>;
+  /** Counts from the optimizer run, for checking it by hand. */
+  diagnostics?: {
+    startTokens: string[];
+    positions: number;
+    earning: number;
+    frontier: Array<{ start: string; apy: number; liqRiskPct: number; steps: number }>;
+  };
+  /** Logo per token on the cards (on-chain metadata, then protocol logo). */
+  tokenIcons?: Record<string, string>;
+  /** Where each token's volatility came from: pyth, coingecko, defillama, or fallback. */
+  volSources?: Record<string, string>;
   sources: SourceReport[];
   /** Timing log of the scan, milliseconds per stage. */
   timings: Record<string, number>;

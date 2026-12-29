@@ -15,8 +15,8 @@ export async function withTimeout<T>(label: string, ms: number, task: (signal: A
   }
 }
 
-export async function fetchJson<T>(url: string, signal: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal, cache: "no-store", headers: { accept: "application/json" } });
+export async function fetchJson<T>(url: string, signal: AbortSignal, headers: Record<string, string> = {}): Promise<T> {
+  const res = await fetch(url, { signal, cache: "no-store", headers: { accept: "application/json", ...headers } });
   if (!res.ok) throw new Error(`${new URL(url).host} returned ${res.status}`);
   return (await res.json()) as T;
 }

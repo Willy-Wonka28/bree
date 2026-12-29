@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { PROTOCOLS } from "@/lib/protocols";
 import { BUILDERS } from "@/server/ptb/protocols";
-import { bucketMarkets, voloMarkets, type VaultRow } from "@/server/sources/adapters";
+import { bucketMarkets } from "@/server/sources/adapters";
+import { voloMarkets, type VaultRow } from "@/server/sources/protocols";
 import type { Market } from "@/lib/types";
 
 describe("protocol builders", () => {

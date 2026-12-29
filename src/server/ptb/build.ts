@@ -80,6 +80,8 @@ export async function appendSteps(plan: Plan, ctx: BuildContext): Promise<void> 
         if (!builder.supplyCoin) throw new PlanError(`${name} can't take a borrowed coin in the same transaction.`, 422);
         await builder.supplyCoin(ctx, { coinType: step.coinType, coin: carried.coin, amount: carried.amount, asCollateral: nextIsBorrow });
         carried = null;
+        // On a loop of a loop, this deposit backs the next borrow.
+        collateralType = step.coinType;
         continue;
       }
 

@@ -81,26 +81,29 @@ button { font: inherit; color: inherit; }
 /* Centred when it fits; on a very short screen it scrolls from the top instead of clipping. */
 .home > :first-child { margin-top: auto; }
 .home > :last-child { margin-bottom: auto; }
-.home h1 { margin: 0; max-width: 860px; font-weight: 600; font-size: clamp(34px, min(6vw, 8.5vh), 76px); line-height: 1; letter-spacing: -0.045em; }
+.home h1 { margin: 0; max-width: 1040px; font-weight: 600; font-size: clamp(40px, min(7.4vw, 10.6vh), 96px); line-height: 1; letter-spacing: -0.045em; }
 .accent { color: var(--blue); }
 .lede { margin: clamp(10px, 2vh, 18px) 0 0; max-width: 520px; font-size: clamp(15px, 1.5vw, 17px); line-height: 1.5; color: var(--muted); }
-.cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; width: 100%; max-width: 900px; margin-top: clamp(20px, 5vh, 44px); }
+/* Flex, not grid: with 2 or 1 cards left they keep their width and stay centred. */
+.cards { display: flex; justify-content: center; gap: 12px; width: 100%; max-width: 675px; margin-top: clamp(18px, 4vh, 34px); }
+.cards > .route-card { flex: 0 1 calc((100% - 24px) / 3); }
+.scanning { display: inline-flex; align-items: center; gap: 8px; margin-top: clamp(18px, 4vh, 34px); padding: 12px 18px; border-radius: 999px; font-size: 14px; font-weight: 500; color: var(--muted); }
 
-.route-card { position: relative; overflow: hidden; min-width: 0; display: flex; flex-direction: column; gap: 18px; padding: 20px 22px; border-radius: 22px; text-align: left; cursor: pointer; transition: transform .25s var(--ease), box-shadow .25s ease; }
+.route-card { position: relative; overflow: hidden; min-width: 0; display: flex; flex-direction: column; gap: 13px; padding: 15px 16px; border-radius: 18px; text-align: left; cursor: pointer; transition: transform .25s var(--ease), box-shadow .25s ease; }
 .route-card:hover:not(:disabled) { transform: translateY(-3px); box-shadow: inset 0 1px 0 rgba(255,255,255,.9), 0 18px 40px rgba(40,80,200,.16); }
 .route-card:disabled { cursor: default; opacity: .7; }
 .card-grain { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .5; mix-blend-mode: multiply; pointer-events: none; -webkit-mask-image: radial-gradient(130% 140% at 100% 100%, #000 0%, rgba(0,0,0,.2) 75%); mask-image: radial-gradient(130% 140% at 100% 100%, #000 0%, rgba(0,0,0,.2) 75%); }
-.card-top { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 28px; }
+.card-top { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 22px; }
 .card-route { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; min-width: 0; }
-.token-badge { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 3px 10px 3px 3px; border-radius: 999px; background: rgba(255,255,255,.7); border: 1px solid rgba(255,255,255,.9); font-weight: 600; font-size: 13px; white-space: nowrap; }
+.token-badge { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 8px 2px 2px; border-radius: 999px; background: rgba(255,255,255,.7); border: 1px solid rgba(255,255,255,.9); font-weight: 600; font-size: 11px; white-space: nowrap; }
 .pill-token { display: none; }
-.card-label { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; }
+.card-label { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 11px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-.card-arrow { flex: none; width: 28px; height: 28px; border-radius: 50%; background: rgba(255,255,255,.75); border: 1px solid rgba(255,255,255,.9); display: flex; align-items: center; justify-content: center; transition: transform .3s var(--ease); }
+.card-arrow { flex: none; width: 22px; height: 22px; border-radius: 50%; background: rgba(255,255,255,.75); border: 1px solid rgba(255,255,255,.9); display: flex; align-items: center; justify-content: center; transition: transform .3s var(--ease); }
 .route-card:hover .card-arrow, .route-card:focus-visible .card-arrow { transform: translateX(5px); }
 .card-nums { position: relative; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
-.cap { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-.num { display: block; margin-top: 2px; font-weight: 600; font-size: clamp(22px, 3.2vw, 32px); line-height: 1.05; letter-spacing: -0.02em; }
+.cap { display: block; font-size: 10px; color: var(--muted); margin-bottom: 3px; }
+.num { display: block; margin-top: 2px; font-weight: 600; font-size: clamp(18px, 2.4vw, 24px); line-height: 1.05; letter-spacing: -0.02em; }
 
 .logo-stack { display: flex; align-items: center; min-width: 0; overflow: hidden; }
 .logo { flex: none; overflow: hidden; border-radius: 50%; border: 2px solid #fff; background: #fff; color: #fff; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; box-sizing: content-box; }
@@ -118,17 +121,30 @@ button { font: inherit; color: inherit; }
 .home-composer { width: 100%; max-width: 720px; margin-top: clamp(16px, 3vh, 24px); }
 
 /* Chat: fills the space under the header; the thread scrolls, the composer stays put */
-.chat { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
-.chat-top { flex: none; width: 100%; max-width: 760px; margin: 0 auto; padding: 0 20px; }
-.back { min-height: 40px; display: flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; cursor: pointer; font-size: 14px; font-weight: 500; color: #2b3445; }
+/* Chat page: one wide centred column, messages fill the space, the composer is pinned at the bottom. */
+.chat { --chat-width: 1020px; flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
 .thread { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 16px); mask-image: linear-gradient(180deg, transparent 0, #000 16px); }
-.thread-inner { width: 100%; max-width: 760px; margin: 0 auto; padding: 12px 20px 20px; display: flex; flex-direction: column; gap: 14px; }
-.chat-composer { flex: none; width: 100%; max-width: 760px; margin: 0 auto; padding: 8px 20px max(16px, env(safe-area-inset-bottom)); }
+.thread-inner { width: 100%; max-width: calc(var(--chat-width) + 40px); margin: 0 auto; padding: 20px 20px 24px; display: flex; flex-direction: column; gap: 18px; }
+.chat-composer { flex: none; width: 100%; max-width: calc(var(--chat-width) + 40px); margin: 0 auto; padding: 4px 20px max(14px, env(safe-area-inset-bottom)); }
+
+/* Large composer: typed text is big; once sent it becomes a small bubble. */
+.composer-large { flex-direction: column; align-items: stretch; gap: 10px; padding: 18px 14px 12px 26px; border-radius: 18px; background: rgba(255,255,255,.94); border: 1px solid rgba(15,23,42,.12); box-shadow: 0 10px 30px rgba(20,40,90,.08); cursor: text; }
+.composer-large textarea { padding: 4px 0; font: 400 22px/32px var(--font-text); letter-spacing: -.01em; }
+.composer-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: default; }
+.composer-controls { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.composer-chip { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px 0 6px; border: 0; border-radius: 8px; background: none; font-size: 13px; font-weight: 500; color: var(--muted); cursor: pointer; }
+.composer-chip:hover { background: rgba(15,23,42,.05); color: var(--ink); }
+.composer-large .send { width: 42px; height: 42px; border-radius: 10px; }
 .rise { animation: rise .5s var(--ease) both; }
-.bubble { font-size: 15px; line-height: 1.5; min-width: 0; overflow-wrap: anywhere; }
-.bubble.user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 18px 18px 6px 18px; background: var(--blue); color: #fff; box-shadow: 0 6px 16px rgba(31,91,255,.22); white-space: pre-wrap; }
-.bubble.bree { align-self: flex-start; max-width: 88%; padding: 12px 16px; border-radius: 6px 18px 18px 18px; background: var(--glass-strong); }
+.bubble { font-size: 15px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
+.bubble.user { align-self: flex-end; max-width: 70%; padding: 9px 16px; border-radius: 12px; background: var(--blue); color: #fff; font-weight: 500; box-shadow: 0 4px 12px rgba(31,91,255,.2); white-space: pre-wrap; }
+.bree-turn { align-self: flex-start; display: flex; flex-direction: column; gap: 6px; max-width: 76%; min-width: 0; }
+.bree-turn.wide { align-self: stretch; max-width: 100%; }
+.bubble.bree { padding: 12px 16px; border-radius: 12px; background: rgba(255,255,255,.94); border: 1px solid rgba(15,23,42,.1); }
 .bubble.bree.wide { width: 100%; max-width: 100%; }
+.reply-meta { display: flex; align-items: center; gap: 6px; padding-left: 2px; font-size: 12.5px; color: #6b7280; }
+.meta-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; cursor: pointer; }
+.meta-btn:hover { background: rgba(15,23,42,.06); color: var(--ink); }
 .bubble.bree p { margin: 0; }
 .rich > * + * { margin-top: 8px; }
 .rich ul { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
@@ -211,8 +227,8 @@ button { font: inherit; color: inherit; }
 
 /* Short laptop screens: tighter cards so everything fits in one screen */
 @media (max-height: 780px) and (min-width: 641px) {
-  .route-card { gap: 12px; padding: 16px 18px; }
-  .num { font-size: clamp(20px, 2.6vw, 28px); }
+  .route-card { gap: 10px; padding: 12px 14px; }
+  .num { font-size: clamp(16px, 2vw, 21px); }
 }
 
 /* Phones: cards become pills so the chat box fits without scrolling */
@@ -221,17 +237,20 @@ button { font: inherit; color: inherit; }
   .nav { padding: 0 16px; }
   .wordmark { font-size: 23px; }
   .home { padding: 0 16px 16px; }
-  .chat-top, .thread-inner, .chat-composer { padding-left: 16px; padding-right: 16px; }
-  .bubble.bree { max-width: 100%; }
+  .thread-inner, .chat-composer { padding-left: 12px; padding-right: 12px; }
+  .bree-turn { max-width: 100%; }
+  .composer-large { padding: 14px 10px 10px 16px; }
+  .composer-large textarea { font-size: 18px; line-height: 26px; }
   .fact-label { min-width: 0; width: 100%; font-size: 12px; }
   .wide-only { display: none; }
   .narrow-only { display: inline; }
-  .home h1 { font-size: 38px; line-height: 1.02; }
+  .home h1 { font-size: 42px; line-height: 1.02; }
   .lede { font-size: 15px; margin-top: 14px; }
   .cards { gap: 8px; margin-top: 24px; }
+  .cards > .route-card { flex-basis: calc((100% - 16px) / 3); }
   .route-card { flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 12px 10px; border-radius: 22px; min-width: 0; }
   .card-label { white-space: nowrap; }
-  .bubble.user { max-width: 88%; }
+  .bubble.user { max-width: 85%; }
   .step { padding: 8px; gap: 8px; }
   .timeline { --tl-dot: 22px; }
   .tl-stage { padding-left: calc(var(--tl-dot) + 8px); }

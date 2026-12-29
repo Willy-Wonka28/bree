@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { splitProRata } from "@/lib/allocation";
 import type { RouteSnapshot } from "@/lib/types";
 import { parsePlanRequest, PlanError, resolvePlan } from "@/server/ptb/plan";
-import { sampleSnapshot } from "@/server/sample";
+import { sampleSnapshot } from "@/server/demo/sample";
 
 function live(): RouteSnapshot {
   return { ...sampleSnapshot(), id: "scan-1", sample: false };
