@@ -292,7 +292,7 @@ export function ReviewCard({
             <p className="muted small">Each amount needs to be at least 1 {token}, or 0 to skip it.</p>
           ) : !sender ? (
             <button type="button" className="sign-button" onClick={wallet.connect} disabled={!wallet.configured || !wallet.ready}>
-              {wallet.configured ? "Connect wallet to test and sign" : "Wallet connection isn't set up yet"}
+              {wallet.configured ? "Connect wallet to sign" : "Wallet connection isn't set up yet"}
             </button>
           ) : (
             <>
