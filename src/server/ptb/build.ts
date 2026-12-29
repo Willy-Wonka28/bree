@@ -142,7 +142,7 @@ export async function buildRouteTransaction(plan: Plan, sender: string): Promise
   } catch (error) {
     const text = String(error);
     if (/insufficient|not enough|balance/i.test(text)) {
-      throw new PlanError(`Your wallet doesn't have enough ${plan.route.startAsset} for this plan (plus a little SUI for gas). Lower an amount and try again.`, 422);
+      throw new PlanError(`Your wallet doesn't have enough ${plan.route.startAsset} for this plan (plus a little SUI for gas). Lower the amount and try again.`, 422);
     }
     throw error;
   }
