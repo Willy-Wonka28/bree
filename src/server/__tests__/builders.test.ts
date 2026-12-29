@@ -14,6 +14,9 @@ describe("protocol builders", () => {
       expect(Boolean(builder?.supplyCoin), `${p.id} supplyCoin`).toBe(p.build.supplyCoin);
       expect(Boolean(builder?.supplyFromWallet), `${p.id} supplyFromWallet`).toBe(p.build.supplyFromWallet);
       expect(Boolean(builder?.borrow), `${p.id} borrow`).toBe(p.build.borrow);
+      // Cash out needs both a withdraw and, where it lends, a repay builder.
+      expect(Boolean(builder?.withdraw), `${p.id} withdraw`).toBe(p.cashOut);
+      expect(Boolean(builder?.repay), `${p.id} repay`).toBe(p.cashOut && p.canBorrow);
     }
   });
 

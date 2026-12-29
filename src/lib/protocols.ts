@@ -14,6 +14,9 @@
  * `collateralEarns`: false where collateral earns no supply APY (Scallop keeps
  *   collateral out of the lending pool), so the optimizer counts 0 for it.
  * `sdk`: the official package the builder uses.
+ * `cashOut`: Bree can unwind a position here in one transaction (withdraw,
+ *   and repay where it lends). Routes that touch a protocol without it are
+ *   listed in Activity but cashed out on the protocol's own site.
  */
 
 export interface BuildSupport {
@@ -35,6 +38,7 @@ export interface ProtocolInfo {
   build: BuildSupport;
   collateralEarns: boolean;
   sdk: string;
+  cashOut: boolean;
 }
 
 const LEND: BuildSupport = { supplyCoin: true, supplyFromWallet: false, borrow: true };
@@ -53,8 +57,11 @@ function p(
   sdk: string,
   collateralEarns = true,
 ): ProtocolInfo {
-  return { id, name, mark, color, icon: `/protocols/${id}.png`, llamaSlugs, canBorrow, build, collateralEarns, sdk };
+  return { id, name, mark, color, icon: `/protocols/${id}.png`, llamaSlugs, canBorrow, build, collateralEarns, sdk, cashOut: CASH_OUT.has(id) };
 }
+
+/** Protocols with withdraw and repay builders (src/server/ptb/protocols). */
+const CASH_OUT = new Set(["suilend", "navi", "scallop"]);
 
 export const PROTOCOLS: readonly ProtocolInfo[] = [
   // Lending markets

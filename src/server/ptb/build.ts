@@ -1,8 +1,9 @@
 import "server-only";
 import { SuiGrpcClient } from "@mysten/sui/grpc";
-import { coinWithBalance, Transaction, type TransactionObjectArgument } from "@mysten/sui/transactions";
+import { coinWithBalance, Transaction, TransactionDataBuilder, type TransactionObjectArgument } from "@mysten/sui/transactions";
 import { isValidSuiAddress, normalizeSuiAddress } from "@mysten/sui/utils";
 import { protocolById } from "@/lib/protocols";
+import { savePending, type Pending } from "@/server/activity/records";
 import { PlanError, type Plan } from "./plan";
 import { BUILDERS } from "./protocols";
 import { BuilderError, detail, type BuildContext, type StepDetail } from "./protocols/types";
@@ -42,6 +43,8 @@ export interface Simulation {
 export interface BuiltTransaction {
   /** Base64 transaction bytes, gas included, ready for the wallet to sign. */
   bytes: string;
+  /** The transaction's digest, known before signing (Activity records it). */
+  digest?: string;
   simulation: Simulation;
   /** Sub-steps under each review step, in transaction order (the review's expandable stages). */
   details: StepDetail[];
@@ -70,6 +73,7 @@ export async function appendSteps(plan: Plan, ctx: BuildContext): Promise<void> 
         if (!builder.borrow || !collateralType) throw new PlanError(`Bree can't borrow on ${name}.`, 422);
         const amount = toBaseUnits(tokenAmount * (1 - BORROW_HAIRCUT), dec);
         const coin = await builder.borrow(ctx, { coinType: step.coinType, amount, collateralType });
+        ctx.moves?.push({ legId: leg.id, stepIndex, kind: "borrow", protocolId: step.protocolId, asset: step.asset, coinType: step.coinType, amount: amount.toString(), collateral: false });
         carried = { coin, amount, coinType: step.coinType };
         continue;
       }
@@ -79,6 +83,7 @@ export async function appendSteps(plan: Plan, ctx: BuildContext): Promise<void> 
         detail(ctx, `Pass the borrowed ${step.asset} straight on, without it touching your wallet`);
         if (!builder.supplyCoin) throw new PlanError(`${name} can't take a borrowed coin in the same transaction.`, 422);
         await builder.supplyCoin(ctx, { coinType: step.coinType, coin: carried.coin, amount: carried.amount, asCollateral: nextIsBorrow });
+        ctx.moves?.push({ legId: leg.id, stepIndex, kind: "supply", protocolId: step.protocolId, asset: step.asset, coinType: step.coinType, amount: carried.amount.toString(), collateral: nextIsBorrow });
         carried = null;
         // On a loop of a loop, this deposit backs the next borrow.
         collateralType = step.coinType;
@@ -97,6 +102,7 @@ export async function appendSteps(plan: Plan, ctx: BuildContext): Promise<void> 
       } else {
         throw new PlanError(`Bree can't build the ${name} deposit for this route.`, 422);
       }
+      ctx.moves?.push({ legId: leg.id, stepIndex, kind: "supply", protocolId: step.protocolId, asset: step.asset, coinType: step.coinType, amount: amount.toString(), collateral: nextIsBorrow });
       collateralType = step.coinType;
     }
     // Anything borrowed and not re-supplied goes to the user, never lost.
@@ -127,7 +133,7 @@ export async function buildRouteTransaction(plan: Plan, sender: string): Promise
   const grpc = suiClient();
   const tx = new Transaction();
   tx.setSender(owner);
-  const ctx: BuildContext = { tx, sender: owner, grpc, cache: new Map(), finally: [], current: null, details: [] };
+  const ctx: BuildContext = { tx, sender: owner, grpc, cache: new Map(), finally: [], current: null, details: [], moves: [] };
 
   try {
     await appendSteps(plan, ctx);
@@ -136,27 +142,53 @@ export async function buildRouteTransaction(plan: Plan, sender: string): Promise
     throw error;
   }
 
+  return buildAndSimulate(ctx, grpc, {
+    insufficient: `Your wallet doesn't have enough ${plan.route.startAsset} for this plan (plus a little SUI for gas). Lower an amount and try again.`,
+    pending: {
+      kind: "open",
+      owner,
+      risk: plan.route.risk,
+      startAsset: plan.route.startAsset,
+      startCoinType: plan.route.startCoinType,
+      apy: plan.route.apy,
+      liqRisk: plan.route.liqRisk,
+      totalUnits: plan.allocations.reduce((n, a) => n + a.units, 0),
+      moves: ctx.moves ?? [],
+    },
+  });
+}
+
+/**
+ * Builds the transaction bytes, remembers what they do under their digest
+ * (so Activity can list them once they land), and runs the test run.
+ */
+export async function buildAndSimulate(
+  ctx: BuildContext,
+  grpc: SuiGrpcClient,
+  opts: { insufficient: string; pending: Pending },
+): Promise<BuiltTransaction> {
   let bytes: Uint8Array;
   try {
     bytes = await ctx.tx.build({ client: grpc });
   } catch (error) {
-    const text = String(error);
-    if (/insufficient|not enough|balance/i.test(text)) {
-      throw new PlanError(`Your wallet doesn't have enough ${plan.route.startAsset} for this plan (plus a little SUI for gas). Lower the amount and try again.`, 422);
-    }
+    if (/insufficient|not enough|balance/i.test(String(error))) throw new PlanError(opts.insufficient, 422);
     throw error;
   }
   const encoded = Buffer.from(bytes).toString("base64");
+  const digest = TransactionDataBuilder.getDigestFromBytes(bytes);
+  await savePending(digest, opts.pending).catch((error) =>
+    console.error(JSON.stringify({ level: "warn", event: "pending_save_failed", error: String(error).slice(0, 200) })),
+  );
 
   try {
     const sim = await grpc.simulateTransaction({ transaction: bytes, include: { effects: true } });
     if (sim.$kind === "FailedTransaction") {
       const reason = sim.FailedTransaction.status.error?.message ?? "unknown reason";
-      return { bytes: encoded, details: ctx.details, simulation: { ok: false, gasSui: null, error: `The test run failed: ${reason.slice(0, 200)}` } };
+      return { bytes: encoded, digest, details: ctx.details, simulation: { ok: false, gasSui: null, error: `The test run failed: ${reason.slice(0, 200)}` } };
     }
-    return { bytes: encoded, details: ctx.details, simulation: { ok: true, gasSui: gasSui(sim.Transaction.effects) } };
+    return { bytes: encoded, digest, details: ctx.details, simulation: { ok: true, gasSui: gasSui(sim.Transaction.effects) } };
   } catch (error) {
     console.error(JSON.stringify({ level: "warn", event: "ptb_simulate_unavailable", error: String(error).slice(0, 200) }));
-    return { bytes: encoded, details: ctx.details, simulation: { ok: false, gasSui: null, error: "Bree couldn't run the test just now. Try again in a moment." } };
+    return { bytes: encoded, digest, details: ctx.details, simulation: { ok: false, gasSui: null, error: "Bree couldn't run the test just now. Try again in a moment." } };
   }
 }

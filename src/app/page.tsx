@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/Composer";
 import { ReviewCard, type SignError } from "@/components/ReviewCard";
 import { RichText } from "@/components/RichText";
+import { Activity } from "@/components/Activity";
 import { RouteCard } from "@/components/RouteCard";
 import { TokenIconsProvider } from "@/components/TokenIcons";
 import { Thinking } from "@/components/Thinking";
@@ -61,7 +62,7 @@ function historyText(m: Message): { role: "user" | "bree"; text: string } | null
 export default function Home() {
   const { data: snapshot, refetch } = useQuery({ queryKey: ["routes"], queryFn: fetchRoutes, refetchInterval: 5 * 60_000 });
   const liveRisks = RISK_LEVELS.filter((risk) => snapshot?.baskets[risk]);
-  const [screen, setScreen] = useState<"home" | "chat">("home");
+  const [screen, setScreen] = useState<"home" | "chat" | "activity">("home");
   const [messages, setMessages] = useState<Message[]>([]);
   const [flow, setFlow] = useState<Flow>(EMPTY_FLOW);
   const [thinking, setThinking] = useState(false);
@@ -129,10 +130,23 @@ export default function Home() {
         <button type="button" className="brand" onClick={goHome} aria-label="Bree home">
           <Wordmark />
         </button>
+        <nav className="tabs" aria-label="Sections">
+          <button type="button" className={`tab${screen !== "activity" ? " active" : ""}`} aria-current={screen !== "activity" ? "page" : undefined} onClick={() => setScreen(messages.length ? "chat" : "home")}>
+            Chat
+          </button>
+          <button type="button" className={`tab${screen === "activity" ? " active" : ""}`} aria-current={screen === "activity" ? "page" : undefined} onClick={() => setScreen("activity")}>
+            Activity
+          </button>
+        </nav>
         <WalletButton />
       </header>
 
-      {screen === "home" ? (
+      {screen === "activity" ? (
+        <main className="activity">
+          <h2 className="activity-title">Your routes</h2>
+          <Activity />
+        </main>
+      ) : screen === "home" ? (
         <main className="home">
           <h1>
             The best yield on Sui,

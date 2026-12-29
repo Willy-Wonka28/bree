@@ -66,7 +66,7 @@ export function TokenBadge({ symbol }: { symbol: string }) {
   return (
     <span className="token-badge">
       <TokenIcon symbol={symbol} size={16} />
-      <span>${symbol}</span>
+      <span>{symbol}</span>
     </span>
   );
 }

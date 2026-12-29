@@ -27,7 +27,7 @@ import { MAX_CAPITAL_UNITS, MIN_LEG_UNITS, UNITS_PER_TOKEN } from "@/lib/allocat
  * - a short timeout and a timing log line per call (event "chat_timing").
  */
 
-export const DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free";
+const DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free";
 const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
 const CHAT_TIMEOUT_MS = 20_000;
 const DECIDER_TIMEOUT_MS = 8_000;

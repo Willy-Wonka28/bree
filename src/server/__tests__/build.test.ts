@@ -36,7 +36,13 @@ vi.mock("@suilend/sdk", () => ({
   },
 }));
 vi.mock("@naviprotocol/lending", () => ({
-  depositCoinPTB: async () => undefined,
+  createAccountCapPTB: async (tx: Transaction) => {
+    sdk.calls.push("navi:createAccountCap");
+    return tx.moveCall({ target: "0x8::lending::create_account" });
+  },
+  depositCoinPTB: async (_tx: Transaction, _type: string, _coin: unknown, options: { accountCap?: unknown }) => {
+    sdk.calls.push(options.accountCap ? "navi:deposit:own-account" : "navi:deposit:by-address");
+  },
 }));
 
 const { appendSteps } = await import("@/server/ptb/build");
@@ -65,27 +71,36 @@ const route: BasketRoute = { risk: "mid", startAsset: "USDC", startCoinType: USD
 const allocations = [{ legId: "l1", units: 10_000 }];
 const plan = { route, allocations, steps: buildReview(route, allocations) };
 
-describe("first-time wallets", () => {
+describe("each route gets its own accounts", () => {
   beforeEach(() => {
     sdk.calls.length = 0;
   });
 
-  it("opens a Suilend account and borrows against it in the same transaction", async () => {
+  it("opens a new Suilend account and borrows against it in the same transaction", async () => {
     sdk.caps = [];
     const ctx = context();
     await appendSteps(plan, ctx);
-    expect(sdk.calls).toEqual(["createObligation", "deposit", "refreshAll:new", "borrow:new:false"]);
-    const setup = ctx.details.filter((d) => d.setup);
-    expect(setup.map((d) => d.stepIndex)).toEqual([0, 0]);
-    expect(setup[0].text).toMatch(/Open your Suilend account/);
+    expect(sdk.calls.slice(0, 4)).toEqual(["createObligation", "deposit", "refreshAll:new", "borrow:new:false"]);
+    const setup = ctx.details.filter((d) => d.setup && d.stepIndex === 0);
+    expect(setup[0].text).toMatch(/Open a separate Suilend account for this route/);
   });
 
-  it("reuses an existing Suilend account and refreshes everything it holds", async () => {
+  it("never reuses the wallet's existing Suilend account", async () => {
     sdk.caps = [{ id: "0xcap", obligationId: "0xob" }];
     const ctx = context();
     await appendSteps(plan, ctx);
-    expect(sdk.calls).toEqual(["deposit", "getObligation", "refreshAll:existing", "borrow:existing:false"]);
-    expect(ctx.details.some((d) => d.setup)).toBe(false);
+    expect(sdk.calls).toContain("createObligation");
+    expect(sdk.calls).not.toContain("getObligation");
+  });
+
+  it("puts the NAVI deposit in a new NAVI account of the route's own", async () => {
+    sdk.caps = [];
+    const ctx = context();
+    await appendSteps(plan, ctx);
+    expect(sdk.calls).toContain("navi:createAccountCap");
+    expect(sdk.calls).toContain("navi:deposit:own-account");
+    expect(sdk.calls).not.toContain("navi:deposit:by-address");
+    expect(ctx.details.filter((d) => d.stepIndex === 2).map((d) => d.text)).toContain("Open a separate NAVI account for this route");
   });
 
   it("files every sub-step under the stage it belongs to, in order", async () => {

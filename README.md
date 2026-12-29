@@ -10,7 +10,19 @@ Pick a risk level (low, mid or high). Bree shows the best route across Sui lendi
 - **Optimizer**: builds every plain deposit, loop and loop of a loop from every starting token at several loan sizes, keeps only routes no other route beats on both risk and APY, and names the cards by liquidation risk (low under 0.5% and always from a dollar token, mid under 3%, high up to 15%). APY always rises with risk; a band with no route has no card. review.md explains it with worked numbers; every knob is in `src/server/optimizer/config.ts`.
 - **Page**: reads the cached snapshot. Cards, flow and review are plain code; the review is built from the snapshot, never by the model.
 - **Chat**: OpenRouter (Nemotron). The model reads the cached routes, talks you through picking a route and an amount, and when both are clear calls a `show_plan` tool. The server checks it, code does the split, and the review opens. A reply with a figure that isn't in the data is replaced by a plain answer from code.
+- **Activity and Cash out**: the Activity tab lists every route the connected wallet opened with Bree. Cash out reads what the wallet holds on chain and unwinds the route in reverse (withdraw, repay, withdraw) as one transaction, test-run before you sign. NAVI, Suilend and Scallop for now.
 - **Signing**: `/api/ptb` rebuilds the plan from the server's snapshot and builds one PTB with each protocol's own builder, then simulates it against your wallet. Sign unlocks only after the simulation passes; your wallet (connected through Dynamic) signs, and `/api/execute` submits over Sui gRPC.
+
+## Run it
+
+```bash
+cp .env.example .env.local   # all optional for local dev (set NEXT_PUBLIC_DYNAMIC_ENVIRONMENT_ID to connect a wallet)
+npm install
+npm run dev                  # live mode: no cards until the first scan (BREE_MODE=demo for sample routes)
+npm run typecheck && npm run lint && npm test
+```
+
+Trigger a scan locally: `curl -H "Authorization: Bearer $CRON_SECRET" localhost:3000/api/cron/scan`
 
 ## Next
 

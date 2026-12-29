@@ -1,5 +1,6 @@
 import type { SuiGrpcClient } from "@mysten/sui/grpc";
 import type { Transaction, TransactionObjectArgument } from "@mysten/sui/transactions";
+import type { RouteAccounts } from "@/server/activity/holdings";
 
 /**
  * One shared context per route transaction. Every builder appends Move
@@ -17,6 +18,27 @@ export interface BuildContext {
   current: StepRef | null;
   /** What actually goes into the transaction under each review step. */
   details: StepDetail[];
+  /** Exact amounts each step moved (base units), for Activity and Cash out. */
+  moves?: RecordedMove[];
+  /**
+   * Cash out only: the accounts this route opened (from its opening
+   * transaction). Builders act on these and nothing else. When opening a
+   * route this is unset, and every builder opens fresh accounts instead.
+   */
+  accounts?: RouteAccounts;
+}
+
+/** One supply or borrow as it was built, in base units of its token. */
+export interface RecordedMove {
+  legId: string;
+  stepIndex: number;
+  kind: "supply" | "borrow";
+  protocolId: string;
+  asset: string;
+  coinType: string;
+  amount: string;
+  /** True when this deposit backed a borrow (it sits as collateral). */
+  collateral: boolean;
 }
 
 export interface StepRef {
@@ -52,6 +74,25 @@ export interface BorrowParams {
   collateralType: string;
 }
 
+export interface WithdrawParams {
+  coinType: string;
+  /**
+   * How much to take out, in the protocol's own unit for that position:
+   * base units of the token for NAVI and Scallop, cTokens for Suilend.
+   */
+  amount: bigint;
+  /** True when the position is collateral in an account (it may back a loan). */
+  fromCollateral: boolean;
+}
+
+export interface RepayParams {
+  coinType: string;
+  /** The coin to repay with. It may hold more than the debt. */
+  coin: TransactionObjectArgument;
+  /** The debt to clear, base units, with a small buffer for interest since it was read. */
+  amount: bigint;
+}
+
 /**
  * What a protocol can do inside Bree's PTB. Which methods exist must match
  * the `build` flags in src/lib/protocols.ts (a test checks this).
@@ -60,6 +101,10 @@ export interface ProtocolBuilder {
   supplyCoin?(ctx: BuildContext, p: SupplyCoinParams): Promise<void>;
   supplyFromWallet?(ctx: BuildContext, p: { coinType: string; amount: bigint }): Promise<void>;
   borrow?(ctx: BuildContext, p: BorrowParams): Promise<TransactionObjectArgument>;
+  /** Cash out: take a position back out. Returns the withdrawn coin. */
+  withdraw?(ctx: BuildContext, p: WithdrawParams): Promise<TransactionObjectArgument>;
+  /** Cash out: repay a loan. Returns what's left of the coin, if the protocol hands it back, for the caller to send to the user. */
+  repay?(ctx: BuildContext, p: RepayParams): Promise<TransactionObjectArgument | null>;
 }
 
 /** Memoise one async session per protocol per transaction. */

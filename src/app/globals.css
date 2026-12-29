@@ -68,6 +68,9 @@ button { font: inherit; color: inherit; }
 /* Page: exactly one screen tall. The header never scrolls; only the chat thread does. */
 .app { position: relative; z-index: 1; height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
 .nav { flex: none; height: var(--header-h); width: 100%; max-width: 1000px; margin: 0 auto; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tabs { display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; background: rgba(255,255,255,.55); border: 1px solid rgba(15,23,42,.08); }
+.tab { min-height: 34px; padding: 0 16px; border: 0; border-radius: 999px; background: none; font-size: 14px; font-weight: 500; color: var(--muted); cursor: pointer; }
+.tab.active { background: #fff; color: var(--ink); box-shadow: 0 1px 4px rgba(15,23,42,.1); }
 .brand { display: flex; align-items: center; min-height: 44px; padding: 0; border: 0; background: none; cursor: pointer; }
 .wordmark { display: inline-flex; align-items: baseline; font: 700 26px/1 var(--font-grotesk), var(--font-geist), sans-serif; letter-spacing: -0.04em; color: var(--ink); }
 .wordmark .tilt { display: inline-block; transform: rotate(-30deg); transform-origin: 50% 60%; margin-left: 0.02em; }
@@ -138,13 +141,10 @@ button { font: inherit; color: inherit; }
 .rise { animation: rise .5s var(--ease) both; }
 .bubble { font-size: 15px; line-height: 1.55; min-width: 0; overflow-wrap: anywhere; }
 .bubble.user { align-self: flex-end; max-width: 70%; padding: 9px 16px; border-radius: 12px; background: var(--blue); color: #fff; font-weight: 500; box-shadow: 0 4px 12px rgba(31,91,255,.2); white-space: pre-wrap; }
-.bree-turn { align-self: flex-start; display: flex; flex-direction: column; gap: 6px; max-width: 76%; min-width: 0; }
+.bree-turn { align-self: flex-start; display: flex; flex-direction: column; max-width: 76%; min-width: 0; }
 .bree-turn.wide { align-self: stretch; max-width: 100%; }
 .bubble.bree { padding: 12px 16px; border-radius: 12px; background: rgba(255,255,255,.94); border: 1px solid rgba(15,23,42,.1); }
 .bubble.bree.wide { width: 100%; max-width: 100%; }
-.reply-meta { display: flex; align-items: center; gap: 6px; padding-left: 2px; font-size: 12.5px; color: #6b7280; }
-.meta-btn { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: inherit; cursor: pointer; }
-.meta-btn:hover { background: rgba(15,23,42,.06); color: var(--ink); }
 .bubble.bree p { margin: 0; }
 .rich > * + * { margin-top: 8px; }
 .rich ul { margin: 8px 0 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
@@ -276,4 +276,26 @@ button { font: inherit; color: inherit; }
   .tl-subs, .tl-chevron, .tl-dot { animation: none; transition: none; }
   .route-card, .card-arrow { transition: none; }
   .route-card:hover:not(:disabled) { transform: none; }
+}
+
+/* Activity: the routes a wallet opened with Bree, with Cash out. */
+.activity { flex: 1; min-height: 0; overflow-y: auto; width: 100%; max-width: 1060px; margin: 0 auto; padding: 16px 20px 32px; }
+.activity-title { margin: 4px 0 16px; font: 600 22px/1.2 var(--font-display, var(--font-text)); color: var(--ink); }
+.activity-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 18px 20px; border-radius: 14px; font-size: 15px; }
+.activity-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.activity-row { padding: 12px 16px; border-radius: 14px; background: rgba(255,255,255,.94); border: 1px solid rgba(15,23,42,.1); }
+.activity-row.closed { opacity: .72; }
+.activity-main { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-width: 0; }
+.activity-risk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.activity-amount { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; }
+.activity-meta { flex: 1 1 220px; font-size: 13px; }
+.activity-status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+.activity-status a { color: inherit; display: inline-flex; }
+.warn-text { color: #b45309; max-width: 360px; }
+.cashout-button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 14px; border: 0; border-radius: 10px; background: var(--blue); color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; }
+.cashout-button[aria-expanded="true"] .tl-chevron { transform: rotate(180deg); }
+.review.cashout { margin-top: 14px; }
+@media (max-width: 640px) {
+  .tabs .tab { padding: 0 10px; font-size: 13px; }
+  .activity { padding: 12px 12px 24px; }
 }

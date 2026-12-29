@@ -1,4 +1,6 @@
 import { fromBase64 } from "@mysten/sui/utils";
+import { holdingsFrom } from "@/server/activity/holdings";
+import { confirmDigest } from "@/server/activity/records";
 import { suiClient } from "@/server/ptb/build";
 
 export const runtime = "nodejs";
@@ -17,12 +19,26 @@ export async function POST(request: Request) {
   }
   try {
     const grpc = suiClient();
-    const result = await grpc.executeTransaction({ transaction: fromBase64(body.bytes), signatures: [body.signature] });
+    const result = await grpc.executeTransaction({
+      transaction: fromBase64(body.bytes),
+      signatures: [body.signature],
+      // What the transaction created and paid out: Activity records a route's own accounts and receipts from these.
+      include: { effects: true, objectTypes: true, balanceChanges: true },
+    });
     if (result.$kind === "FailedTransaction") {
       const reason = result.FailedTransaction.status.error?.message ?? "unknown reason";
       return Response.json({ error: `The transaction failed on chain: ${reason.slice(0, 160)}`, digest: result.FailedTransaction.digest }, { status: 422 });
     }
-    return Response.json({ digest: result.Transaction.digest });
+    const digest = result.Transaction.digest;
+    // Bree built this transaction: file it under the wallet's Activity (or close the route it cashed out).
+    const tx = result.Transaction;
+    const recorded = await confirmDigest(digest, (owner) =>
+      holdingsFrom(owner, tx.effects?.changedObjects ?? [], tx.objectTypes ?? {}, tx.balanceChanges ?? []),
+    ).catch((error) => {
+      console.error(JSON.stringify({ level: "warn", event: "activity_record_failed", error: String(error).slice(0, 200) }));
+      return null;
+    });
+    return Response.json({ digest, recorded });
   } catch (error) {
     console.error(JSON.stringify({ level: "error", event: "execute_failed", error: String(error).slice(0, 300) }));
     return Response.json({ error: "Bree couldn't confirm the transaction went through. Check your wallet activity before trying again." }, { status: 502 });

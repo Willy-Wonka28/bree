@@ -10,13 +10,11 @@ import { BuilderError, detail, sameType, session, type BuildContext, type Protoc
  */
 function alphalendSession(ctx: BuildContext) {
   return session(ctx, "alphalend", async () => {
-    const { AlphalendClient, getUserPositionCapId } = await import("@alphafi/alphalend-sdk");
+    const { AlphalendClient } = await import("@alphafi/alphalend-sdk");
     const client = new AlphalendClient("mainnet");
-    const [markets, capId] = await Promise.all([
-      client.getAllMarkets(),
-      getUserPositionCapId(client.blockchain, ctx.sender),
-    ]);
-    return { client, markets: markets ?? [], cap: (capId ?? null) as TransactionObjectArgument | string | null };
+    const markets = await client.getAllMarkets();
+    // Every route opens its own AlphaLend position (see supplyCoin), never the wallet's existing one.
+    return { client, markets: markets ?? [], cap: null as TransactionObjectArgument | string | null };
   });
 }
 
@@ -38,8 +36,8 @@ export const alphalend: ProtocolBuilder = {
     if (!s.cap) {
       const created = s.client.createPosition(tx) as unknown as TransactionObjectArgument;
       s.cap = created;
-      detail(ctx, "Open your AlphaLend position (first time only)", true);
-      detail(ctx, "Your AlphaLend position key goes to your wallet", true);
+      detail(ctx, "Open a separate AlphaLend position for this route", true);
+      detail(ctx, "The position key goes to your wallet", true);
       ctx.finally.push(() => {
         ctx.tx.transferObjects([created], ctx.sender);
       });
