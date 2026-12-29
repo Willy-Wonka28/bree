@@ -1,234 +1,203 @@
 import "server-only";
-import type { AppState } from "@/lib/types";
-import {
-  availablePlanningTools,
-  PLANNER_SYSTEM_PROMPT,
-  type PlannerCapabilities,
-} from "@/server/planner/schema";
+import { formatPct, formatRisk } from "@/lib/format";
+import { protocolById } from "@/lib/protocols";
+import type { BasketRoute, RiskLevel, RouteSnapshot } from "@/lib/types";
+import { RISK_LEVELS } from "@/lib/types";
 
 /**
- * The single natural-language reasoning step. OpenRouter is called once with
- * tool_choice "required"; the backend validates the returned tool call against
- * the raw message. There is no regex fallback and no second model call.
+ * Bree's chat. One OpenRouter call per message. The cached routes reach the
+ * model as the result of a `get_routes` tool call that the server makes
+ * before asking (a pre-filled tool turn), so the model reads real numbers in
+ * a single round trip and never has to guess them.
+ *
+ * The model only talks. It never builds the review, picks amounts or signs:
+ * the flow (pick route, amount, review, sign) is plain code on the page.
+ *
+ * Lessons kept from the old planner:
+ * - provider.require_parameters only with parameters the provider lists.
+ *   Nvidia's Nemotron endpoints list: reasoning, include_reasoning,
+ *   temperature, max_tokens, seed, top_p, tools, tool_choice. No
+ *   parallel_tool_calls (sending it with require_parameters gave a 404).
+ * - reasoning effort "none": with reasoning on, the free endpoint spent ~58s
+ *   thinking before answering.
+ * - a short timeout and a timing log line per call (event "chat_timing").
  */
 
-const DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free";
+const DEFAULT_MODEL = "nvidia/nemotron-3.5-lightning:free";
 const DEFAULT_BASE_URL = "https://openrouter.ai/api/v1";
-/**
- * The planner's whole budget. Vercel stops the chat function at maxDuration;
- * this keeps a slow model inside it so Bree answers with her own message.
- */
-const PLANNER_TIMEOUT_MS = 25_000;
+const CHAT_TIMEOUT_MS = 20_000;
+const MAX_HISTORY = 12;
 
-export interface PlannerModelInput {
-  rawText: string;
-  state: AppState;
-  capabilities: PlannerCapabilities;
-  rateNgnPerUsd: number | null;
-  offRampRateNgnPerUsd: number | null;
+export interface ChatMessage {
+  role: "user" | "bree";
+  text: string;
 }
 
-export type ModelPlanResult =
-  | { ok: true; name: string; args: unknown }
-  | {
-      ok: false;
-      code:
-        | "MODEL_UNAVAILABLE"
-        | "MODEL_ERROR"
-        | "MODEL_TIMEOUT"
-        | "PLAN_TRUNCATED"
-        | "PLAN_PROVIDER_ERROR"
-        | "PLAN_INVALID";
-      status?: number;
-    };
+export const SYSTEM_PROMPT = `You are Bree, a yield guide for Sui. You live on a page that shows three routes: low, mid and high risk. Each route starts from one token the user puts in (its "youPutIn", like USDC or SUI) and splits it across a few positions on Sui lending protocols.
 
-export function hasPlanningModel(): boolean {
-  return Boolean(process.env.OPENROUTER_API_KEY?.trim());
-}
+Personality: light, cheeky, quick. Think a friendly Grok: a dry joke when it fits, never at the user's expense. Short answers, two to four sentences unless asked for more. Plain words. No emojis. No dashes as punctuation.
 
-function compactPending(state: AppState) {
-  const pending = state.pendingAction;
-  if (!pending) return null;
-  return pending;
-}
+Facts: every number you say must come from the get_routes result. Never invent an APY, a risk figure, a protocol or a price. If the answer isn't in the data, say you don't know, cheerfully. Liquidation risk is the chance the position gets liquidated within the horizon in the data. APYs move every scan; say "about".
 
-/** Sanitized context: no credentials, wallet secrets or provider payloads. */
-function buildPlannerPayload(input: PlannerModelInput): string {
-  const { state, capabilities } = input;
-  const treasury = state.treasury;
-  return JSON.stringify({
-    userMessage: input.rawText,
-    capabilities,
-    recentMessages: state.messages.slice(-10).map((message) => ({
-      from: message.role === "user" ? "user" : "bree",
-      text: message.text,
+How the page works, so you can explain it: the user taps a route card, tells Bree how much of the route's starting token to put in, Bree splits it across the positions in proportion to each one's return, the user can tap any amount to change it, then signs once with their wallet. One transaction, all or nothing. You can't move money or sign anything yourself, and you never ask for keys or seed phrases.
+
+Not financial advice: if someone asks what they should do with their money, explain the tradeoff and let them choose.`;
+
+const TOOL = {
+  type: "function",
+  function: {
+    name: "get_routes",
+    description: "Returns the latest cached Sui yield routes (low, mid, high risk) with APY, liquidation risk and every step.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+  },
+} as const;
+
+function describeRoute(route: BasketRoute | null) {
+  if (!route) return null;
+  return {
+    youPutIn: route.startAsset,
+    apy: formatPct(route.apy),
+    liquidationRisk: formatRisk(route.liqRisk),
+    positions: route.legs.map((leg) => ({
+      apy: formatPct(leg.netApy),
+      liquidationRisk: formatRisk(leg.liqRisk),
+      steps: leg.steps.map((s) => `${s.kind} ${s.asset} on ${protocolById(s.protocolId).name}`),
     })),
-    pendingAction: compactPending(state),
-    treasury: {
-      balanceUsdCents: treasury.balanceUsdCents,
-      yieldEarnedUsdCents: treasury.yieldEarnedUsdCents,
-      apyPercent: treasury.apyPercent,
-      suilendApyPercent: treasury.suilendApyPercent,
-      suppliedToNaviUsdCents: treasury.suppliedToNaviUsdCents,
-      suppliedToSuilendUsdCents: treasury.suppliedToSuilendUsdCents,
-      spentUsdCents: treasury.spentUsdCents,
-      spendCapUsdCents: treasury.spendCapUsdCents,
-      transactionCount: treasury.transactions.length,
-    },
-    rates: {
-      onRampNgnPerUsd: input.rateNgnPerUsd,
-      offRampNgnPerUsd: input.offRampRateNgnPerUsd,
-    },
+  };
+}
+
+/** What the model sees from the tool: rounded, labelled, nothing it could misuse. */
+export function routesToolResult(snapshot: RouteSnapshot, focus: RiskLevel | null) {
+  return {
+    updatedAt: snapshot.generatedAt,
+    sampleData: snapshot.sample,
+    liquidationHorizonDays: snapshot.horizonDays,
+    userIsLookingAt: focus,
+    routes: Object.fromEntries(RISK_LEVELS.map((risk) => [risk, describeRoute(snapshot.baskets[risk])])),
+  };
+}
+
+/** Every percentage the model is allowed to say. */
+export function allowedPercents(snapshot: RouteSnapshot): number[] {
+  const out = new Set<number>([0, 100]);
+  for (const risk of RISK_LEVELS) {
+    const route = snapshot.baskets[risk];
+    if (!route) continue;
+    const values = [route.apy, route.liqRisk * 100, ...route.legs.flatMap((l) => [l.netApy, l.liqRisk * 100])];
+    for (const v of values) {
+      out.add(Math.round(v));
+      out.add(Math.round(v * 10) / 10);
+    }
+  }
+  return [...out];
+}
+
+/** Percentages in the reply that aren't in the data. */
+export function inventedPercents(reply: string, allowed: number[]): number[] {
+  const found = [...reply.matchAll(/(\d+(?:\.\d+)?)\s?%/g)].map((m) => Number(m[1]));
+  return found.filter((n) => !allowed.some((a) => Math.abs(a - n) <= 0.15));
+}
+
+/** Plain answer from code, used when the model is off, slow or says a wrong number. */
+export function fallbackReply(snapshot: RouteSnapshot): string {
+  const parts = RISK_LEVELS.flatMap((risk) => {
+    const r = snapshot.baskets[risk];
+    return r ? [`${risk} risk (you put in ${r.startAsset}) pays about ${formatPct(r.apy)} with ${formatRisk(r.liqRisk)} liquidation risk`] : [];
   });
+  if (parts.length === 0) return "I don't have fresh routes right now. Give me a few minutes and try again.";
+  return `My chat brain is napping, but the numbers aren't: ${parts.join(", ")}. Tap a card to see every step.`;
 }
 
-function logPlannerFailure(code: string, extra: Record<string, string | number | undefined> = {}): void {
-  console.error(
-    JSON.stringify({
-      level: "warn",
-      provider: "openrouter",
-      event: "planner_failed",
-      code,
-      ...extra,
-    }),
-  );
+function clean(text: string): string {
+  return text
+    .replace(/\p{Extended_Pictographic}/gu, "")
+    .replace(/\s*[\u2013\u2014]\s*/g, ", ")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
 }
 
-export interface PlannerClientOptions {
+export interface ChatOptions {
   apiKey?: string;
   model?: string;
   baseUrl?: string;
-  siteUrl?: string;
   fetchImpl?: typeof fetch;
 }
 
-export function createPlannerClient(options: PlannerClientOptions = {}) {
+export async function chatReply(
+  history: ChatMessage[],
+  snapshot: RouteSnapshot,
+  focus: RiskLevel | null,
+  options: ChatOptions = {},
+): Promise<{ reply: string; source: "model" | "fallback" }> {
   const apiKey = options.apiKey ?? process.env.OPENROUTER_API_KEY?.trim() ?? "";
-  const model = options.model ?? process.env.OPENROUTER_MODEL?.trim() ?? DEFAULT_MODEL;
-  const baseUrl = (options.baseUrl ?? process.env.OPENROUTER_BASE_URL?.trim() ?? DEFAULT_BASE_URL).replace(/\/$/, "");
-  const siteUrl = options.siteUrl ?? process.env.OPENROUTER_SITE_URL?.trim() ?? "";
+  const model = options.model ?? (process.env.OPENROUTER_MODEL?.trim() || DEFAULT_MODEL);
+  const baseUrl = (options.baseUrl ?? (process.env.OPENROUTER_BASE_URL?.trim() || DEFAULT_BASE_URL)).replace(/\/$/, "");
   const fetchImpl = options.fetchImpl ?? fetch;
+  if (!apiKey) return { reply: fallbackReply(snapshot), source: "fallback" };
 
-  return {
-    enabled: Boolean(apiKey),
-    model,
-    async plan(input: PlannerModelInput): Promise<ModelPlanResult> {
-      if (!apiKey) {
-        return { ok: false, code: "MODEL_UNAVAILABLE" };
-      }
-      const tools = availablePlanningTools(input.capabilities);
-      const offeredNames = new Set<string>(tools.map((entry) => entry.function.name));
-      let res: Response;
-      try {
-        res = await fetchImpl(`${baseUrl}/chat/completions`, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-            ...(siteUrl ? { "HTTP-Referer": siteUrl } : {}),
-            "X-Title": "Bree",
-          },
-          body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            // Nemotron 3 Ultra reasons before it calls a tool, and reasoning
-            // counts against max_tokens, so 2048 could cut the call off.
-            max_tokens: 8192,
-            messages: [
-              { role: "system", content: PLANNER_SYSTEM_PROMPT },
-              { role: "user", content: buildPlannerPayload(input) },
-            ],
-            tools,
-            tool_choice: "required",
-            // Nemotron reasons by default, and on the free endpoint that ran
-            // ~900 tokens (about 58s) before a single tool call. Picking one
-            // tool and copying spans needs no reasoning: the backend validates
-            // every value. "reasoning" is on the provider's supported list.
-            // OPENROUTER_REASONING_EFFORT (e.g. "low") turns some back on.
-            reasoning: { effort: process.env.OPENROUTER_REASONING_EFFORT?.trim() || "none" },
-            // require_parameters routes only to providers that support every
-            // parameter above. The only provider (Nvidia) for both Nemotron 3.5
-            // Lightning and 3 Ultra lists: reasoning, include_reasoning,
-            // temperature, max_tokens, seed, top_p, tools, tool_choice (Ultra
-            // also reasoning_effort). Neither lists parallel_tool_calls, so
-            // sending it here makes OpenRouter return 404.
-            // Exactly one tool call is still enforced below.
-            provider: { require_parameters: true },
-          }),
-          signal: AbortSignal.timeout(PLANNER_TIMEOUT_MS),
-        });
-      } catch (error) {
-        const name = error instanceof Error ? error.name : "unknown";
-        const code = name === "TimeoutError" || name === "AbortError" ? "MODEL_TIMEOUT" : "MODEL_ERROR";
-        logPlannerFailure(code, { model, errorName: name });
-        return { ok: false, code };
-      }
-      if (!res.ok) {
-        // OpenRouter's error text says why (bad model id, no provider, rate limit).
-        const providerError = (await res.text().catch(() => "")).slice(0, 300);
-        logPlannerFailure("MODEL_ERROR", { model, status: res.status, providerError });
-        return { ok: false, code: "MODEL_ERROR", status: res.status };
-      }
-      let data: {
-        error?: unknown;
-        choices?: Array<{
-          finish_reason?: string | null;
-          message?: {
-            content?: string | null;
-            tool_calls?: Array<{ function?: { name?: unknown; arguments?: unknown } }>;
-          };
-        }>;
-      };
-      try {
-        data = (await res.json()) as typeof data;
-      } catch {
-        logPlannerFailure("PLAN_INVALID", { model, reason: "bad_json" });
-        return { ok: false, code: "PLAN_INVALID" };
-      }
-      const choice = data.choices?.[0];
-      if (choice?.finish_reason === "length") {
-        logPlannerFailure("PLAN_TRUNCATED", { model });
-        return { ok: false, code: "PLAN_TRUNCATED" };
-      }
-      if (data.error || choice?.finish_reason === "error" || choice?.finish_reason === "content_filter") {
-        logPlannerFailure("PLAN_PROVIDER_ERROR", {
-          model,
-          providerError: JSON.stringify(data.error ?? choice?.finish_reason ?? "").slice(0, 300),
-        });
-        return { ok: false, code: "PLAN_PROVIDER_ERROR" };
-      }
-      const calls = choice?.message?.tool_calls;
-      if (!Array.isArray(calls) || calls.length !== 1) {
-        logPlannerFailure("PLAN_INVALID", {
-          model,
-          reason: "expected_one_tool_call",
-          toolCalls: Array.isArray(calls) ? calls.length : 0,
-          finishReason: choice?.finish_reason ?? undefined,
-        });
-        return { ok: false, code: "PLAN_INVALID" };
-      }
-      const call = calls[0];
-      const name = typeof call?.function?.name === "string" ? call.function.name : "";
-      // Some providers return arguments as an object instead of a JSON string.
-      const argsValue = call?.function?.arguments;
-      const rawArgs =
-        typeof argsValue === "string" ? argsValue : argsValue && typeof argsValue === "object" ? JSON.stringify(argsValue) : "";
-      if (!name || !offeredNames.has(name)) {
-        logPlannerFailure("PLAN_INVALID", { model, reason: "unknown_tool" });
-        return { ok: false, code: "PLAN_INVALID" };
-      }
-      let args: unknown;
-      try {
-        args = JSON.parse(rawArgs);
-      } catch {
-        logPlannerFailure("PLAN_INVALID", { model, reason: "arguments_not_json" });
-        return { ok: false, code: "PLAN_INVALID" };
-      }
-      if (!args || typeof args !== "object" || Array.isArray(args)) {
-        logPlannerFailure("PLAN_INVALID", { model, reason: "arguments_not_object" });
-        return { ok: false, code: "PLAN_INVALID" };
-      }
-      return { ok: true, name, args };
-    },
-  };
+  const started = Date.now();
+  const recent = history.slice(-MAX_HISTORY);
+  const messages = [
+    { role: "system", content: SYSTEM_PROMPT },
+    ...recent.map((m) => ({ role: m.role === "user" ? "user" : "assistant", content: m.text.slice(0, 2000) })),
+    { role: "assistant", content: "", tool_calls: [{ id: "routes_1", type: "function", function: { name: "get_routes", arguments: "{}" } }] },
+    { role: "tool", tool_call_id: "routes_1", content: JSON.stringify(routesToolResult(snapshot, focus)) },
+  ];
+
+  let status = 0;
+  try {
+    const res = await fetchImpl(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "X-Title": "Bree",
+        ...(process.env.OPENROUTER_SITE_URL?.trim() ? { "HTTP-Referer": process.env.OPENROUTER_SITE_URL.trim() } : {}),
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        tools: [TOOL],
+        // The tool already ran; now the model just talks.
+        tool_choice: "none",
+        temperature: 0.7,
+        max_tokens: 500,
+        reasoning: { effort: process.env.OPENROUTER_REASONING_EFFORT?.trim() || "none" },
+        provider: { require_parameters: true },
+      }),
+      signal: AbortSignal.timeout(CHAT_TIMEOUT_MS),
+    });
+    status = res.status;
+    if (!res.ok) {
+      const providerError = (await res.text().catch(() => "")).slice(0, 300);
+      logTiming({ model, ok: false, status, ms: Date.now() - started, providerError });
+      return { reply: fallbackReply(snapshot), source: "fallback" };
+    }
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string | null } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number; completion_tokens_details?: { reasoning_tokens?: number } };
+    };
+    const text = clean(data.choices?.[0]?.message?.content ?? "");
+    const invented = inventedPercents(text, allowedPercents(snapshot));
+    logTiming({
+      model,
+      ok: Boolean(text),
+      status,
+      ms: Date.now() - started,
+      promptTokens: data.usage?.prompt_tokens,
+      completionTokens: data.usage?.completion_tokens,
+      reasoningTokens: data.usage?.completion_tokens_details?.reasoning_tokens,
+      invented: invented.length ? invented.join(",") : undefined,
+    });
+    if (!text || invented.length > 0) return { reply: fallbackReply(snapshot), source: "fallback" };
+    return { reply: text, source: "model" };
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "unknown";
+    logTiming({ model, ok: false, status, ms: Date.now() - started, error: name });
+    return { reply: fallbackReply(snapshot), source: "fallback" };
+  }
+}
+
+function logTiming(fields: Record<string, string | number | boolean | undefined>) {
+  console.log(JSON.stringify({ level: "info", provider: "openrouter", event: "chat_timing", ...fields }));
 }

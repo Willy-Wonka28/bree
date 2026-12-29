@@ -1,84 +1,37 @@
-/** Date and clock formatting helpers. Demo content is rendered in Lagos time. */
+/** Display helpers. No dashes in copy; numbers use Space Grotesk in the UI. */
 
-export const DEMO_TIME_ZONE = "Africa/Lagos";
-
-function normalizeSpaces(value: string): string {
-  return value.replace(/[\u00a0\u202f]/g, " ").replace(/\s+/g, " ").trim();
+export function formatPct(value: number, digits = 1): string {
+  if (!Number.isFinite(value)) return "n/a";
+  return `${value.toFixed(digits).replace(/\.0+$/, "")}%`;
 }
 
-const dayPartsFormatter = new Intl.DateTimeFormat("en-US", {
-  weekday: "long",
-  month: "long",
-  day: "numeric",
-  timeZone: DEMO_TIME_ZONE,
-});
-
-const timeFormatter = new Intl.DateTimeFormat("en-US", {
-  hour: "numeric",
-  minute: "2-digit",
-  hour12: true,
-  timeZone: DEMO_TIME_ZONE,
-});
-
-const keyFormatter = new Intl.DateTimeFormat("en-CA", {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  timeZone: DEMO_TIME_ZONE,
-});
-
-/** "Friday, December 25" from an ISO timestamp, rendered in Lagos time. */
-export function formatDayDivider(iso: string): string {
-  const parts = dayPartsFormatter.formatToParts(new Date(iso));
-  const weekday = parts.find((p) => p.type === "weekday")?.value ?? "";
-  const month = parts.find((p) => p.type === "month")?.value ?? "";
-  const day = parts.find((p) => p.type === "day")?.value ?? "";
-  return `${weekday}, ${month} ${day}`;
+/** Liquidation risk is a fraction (0..1); show it as a whole-ish percent. */
+export function formatRisk(fraction: number): string {
+  if (!Number.isFinite(fraction)) return "n/a";
+  const pct = fraction * 100;
+  if (pct > 0 && pct < 1) return "<1%";
+  return `${Math.round(pct)}%`;
 }
 
-/** Stable key per Lagos calendar day, used to group messages. */
-export function dayKey(iso: string): string {
-  return keyFormatter.format(new Date(iso));
+/** Amounts in units (hundredths of a token): 50000 -> "500", 12345 -> "123.45". */
+export function formatUnits(units: number): string {
+  const value = units / 100;
+  return value.toLocaleString("en-US", {
+    minimumFractionDigits: value % 1 === 0 ? 0 : 2,
+    maximumFractionDigits: 2,
+  });
 }
 
-/** "12:02 AM" from an ISO timestamp, rendered in Lagos time. */
-export function formatMessageTime(iso: string): string {
-  return normalizeSpaces(timeFormatter.format(new Date(iso)));
+/** Token amounts: up to 4 significant decimals, never scientific notation. */
+export function formatToken(amount: number): string {
+  if (!Number.isFinite(amount)) return "?";
+  if (amount >= 1000) return amount.toLocaleString("en-US", { maximumFractionDigits: 0 });
+  if (amount >= 1) return amount.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return amount.toLocaleString("en-US", { maximumSignificantDigits: 4 });
 }
 
-export interface ClockParts {
-  /** "Sat" */
-  weekday: string;
-  /** "Dec 26" */
-  monthDay: string;
-  /** "12:04 AM" */
-  time: string;
-}
-
-const weekdayShort = new Intl.DateTimeFormat("en-US", { weekday: "short" });
-const monthDayShort = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
-const clockTime = new Intl.DateTimeFormat("en-US", {
-  hour: "numeric",
-  minute: "2-digit",
-  hour12: true,
-});
-
-/** Live wall clock in the viewer's local time, split into the Hark-style parts. */
-export function getClockParts(date: Date): ClockParts {
-  return {
-    weekday: normalizeSpaces(weekdayShort.format(date)),
-    monthDay: normalizeSpaces(monthDayShort.format(date)),
-    time: normalizeSpaces(clockTime.format(date)),
-  };
-}
-
-/** "Sat, Dec 26, 12:04 AM" for the compact mobile date line. */
-export function formatCompactClock(date: Date): string {
-  const parts = getClockParts(date);
-  return `${parts.weekday}, ${parts.monthDay}, ${parts.time}`;
-}
-
-/** "2026-12-26" in Lagos time, used for CSV filenames. */
-export function formatDateSlug(date: Date): string {
-  return keyFormatter.format(date);
+export function formatTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }

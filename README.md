@@ -1,13 +1,18 @@
-# Bree (v0)
+# Bree
 
-Bree is a DeFi agent for Nigerians on Sui. She turns idle naira into yield-earning dollars on Sui, routes them to NAVI or Suilend, and cashes out to a Nigerian bank account when you ask. Every money move needs an explicit confirmation first, and Bree tells you when a transaction completes.
+The best yield on Sui, in one tap.
 
-We are currently in v0. Demo mode uses sample balances so every screen works without keys. Live mode uses a real Sui wallet, PajCash, Paystack, Dynamic and LiveKit voice notes when their environment variables are set. Live PajCash on-ramp and payouts require KYC to be switched on for the Paj business; Bree gives each user their own verification link and stores their verified customer ID. Live state is kept in a private Vercel Blob store; local demo and dev fall back to JSON files under `.data/users`.
+Pick a risk level (low, mid or high). Bree shows the best route across Sui lending and yield protocols with its APY, liquidation risk and the token you start with (USDC, USDT or SUI), asks how much you want to put in, splits it across the route's positions in proportion to each one's return, and lets you change any amount. Then you sign once: the whole route is one atomic Sui transaction.
 
-Bree is being built for the CLAY hackathon.
+## How it works
 
-## Future Plans
-- Plugin for personal AI agents
-- Integration of more protocols e.g cetus and [even cross chain protocols] in a plug and play kinda style
-- agentic virtual cards to manage user subscriptions and cross-border payments
-- STT hardening
+- **Scan**: an external cron (cron-job.org, every 15 minutes) calls `/api/cron/scan` with `Authorization: Bearer $CRON_SECRET`. It reads 12 Sui protocols in parallel, each with its own timeout, builds candidate loops, ranks them and writes one snapshot to Vercel Blob.
+- **Optimizer**: filter markets, prune to the top few per protocol, combine. Net APY = supply yield x leverage minus borrow cost minus fees. Liquidation risk = chance of hitting the liquidation threshold within 30 days, from distance to liquidation over the asset's volatility. Every knob is in `src/server/optimizer/config.ts`.
+- **Page**: reads the cached snapshot. Cards, flow and review are plain code; the review is built from the snapshot, never by the model.
+- **Chat**: OpenRouter (Nemotron). The model reads the cached routes through a tool and can't invent numbers; a reply with a figure that isn't in the data is replaced by a plain answer from code.
+- **Signing**: `/api/ptb` rebuilds the plan from the server's snapshot and builds one PTB with each protocol's own builder, then simulates it against your wallet. Sign unlocks only after the simulation passes; `/api/execute` submits over Sui gRPC.
+
+## Next
+
+- A plugin so other AI apps and personal AI agents can use Bree's routes and build the transaction.
+- A Telegram bot.

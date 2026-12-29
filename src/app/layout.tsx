@@ -1,35 +1,16 @@
 import type { Metadata, Viewport } from "next";
-import { Radio_Canada_Big, Red_Hat_Display, Spline_Sans_Mono } from "next/font/google";
-import { AuroraBackground } from "@/components/AuroraBackground";
-import { PwaSplash } from "@/components/PwaSplash";
-import { Providers } from "@/components/providers/Providers";
+import { Geist, Space_Grotesk } from "next/font/google";
+import "@mysten/dapp-kit/dist/index.css";
+import { Providers } from "@/components/Providers";
+import { ShaderBackground } from "@/components/ShaderBackground";
 import "./globals.css";
 
-const redHat = Red_Hat_Display({
-  variable: "--font-red-hat",
-  subsets: ["latin"],
-  weight: ["600", "800"],
-  display: "swap",
-});
-
-const radioCanada = Radio_Canada_Big({
-  variable: "--font-radio-canada",
-  subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  display: "swap",
-});
-
-const splineMono = Spline_Sans_Mono({
-  variable: "--font-spline-mono",
-  subsets: ["latin"],
-  weight: ["500"],
-  display: "swap",
-});
+const geist = Geist({ variable: "--font-geist", subsets: ["latin"], weight: ["400", "500", "600", "700"], display: "swap" });
+const grotesk = Space_Grotesk({ variable: "--font-grotesk", subsets: ["latin"], weight: ["500", "600", "700"], display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Bree | Your personal DeFi buddy",
-  description:
-    "Bree turns idle naira into yield-earning dollars on Sui, and cashes out to any Nigerian bank when you ask.",
+  title: "Bree | The best yield on Sui, in one tap",
+  description: "Pick how much risk you want. Bree finds the best yield across Sui, shows you every move, and you sign once.",
   icons: {
     icon: [
       { url: "/favicon-32x32.png", sizes: "32x32", type: "image/png" },
@@ -40,22 +21,16 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#04051A",
-  colorScheme: "dark",
+  themeColor: "#E7EFFF",
+  colorScheme: "light",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html
-      lang="en"
-      className={`${redHat.variable} ${radioCanada.variable} ${splineMono.variable} h-full antialiased`}
-    >
-      <body className="h-dvh overflow-hidden bg-abyss-void font-body text-on-surface-glass">
-        <AuroraBackground />
-        <div id="app-shell">
-          <Providers>{children}</Providers>
-        </div>
-        <PwaSplash />
+    <html lang="en" className={`${geist.variable} ${grotesk.variable}`}>
+      <body>
+        <ShaderBackground />
+        <Providers>{children}</Providers>
       </body>
     </html>
   );
