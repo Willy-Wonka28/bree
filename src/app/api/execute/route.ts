@@ -5,9 +5,9 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * Submits a transaction the user's wallet already signed. Sui's JSON-RPC is
- * retired, and dapp-kit 1.x would execute over it, so the page asks the
- * wallet to sign only and sends the signature here to execute over gRPC.
+ * Submits a transaction the user's wallet already signed. The page asks the
+ * wallet (through Dynamic) to sign only, and sends the signature here to
+ * execute over gRPC, so every wallet takes the same path.
  * The server holds no keys and can't change the signed bytes.
  */
 export async function POST(request: Request) {

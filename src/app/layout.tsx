@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Space_Grotesk } from "next/font/google";
-import "@mysten/dapp-kit/dist/index.css";
 import { Providers } from "@/components/Providers";
 import { ShaderBackground } from "@/components/ShaderBackground";
 import "./globals.css";

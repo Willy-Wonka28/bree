@@ -3,33 +3,39 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Check, OpenNewWindow } from "iconoir-react";
 import { useEffect, useRef, useState } from "react";
-import { BreeMark } from "@/components/BreeMark";
 import { Composer } from "@/components/Composer";
-import { ProtocolLogo, TokenIcon } from "@/components/ProtocolLogo";
 import { ReviewCard, type SignError } from "@/components/ReviewCard";
+import { RichText } from "@/components/RichText";
 import { RouteCard } from "@/components/RouteCard";
+import { Thinking } from "@/components/Thinking";
 import { WalletButton } from "@/components/WalletButton";
+import { Wordmark } from "@/components/Wordmark";
 import { editAllocation, MIN_LEG_UNITS, splitProRata, totalUnits, type LegAllocation } from "@/lib/allocation";
 import { BASKET_STYLE } from "@/lib/baskets";
-import { askAmount as askAmountFor, readIntent, routeIntro, routeQuip, suggestedPrompts } from "@/lib/flow";
-import { formatPct, formatRisk, formatTime } from "@/lib/format";
-import { protocolById } from "@/lib/protocols";
+import { formatUnits } from "@/lib/format";
 import { RISK_LEVELS, type RiskLevel, type RouteSnapshot } from "@/lib/types";
 
 type Message =
   | { id: string; role: "user"; text: string }
   | { id: string; role: "bree"; kind: "text"; text: string; tone?: "error" }
-  | { id: string; role: "bree"; kind: "route"; risk: RiskLevel; askAmount: boolean }
-  | { id: string; role: "bree"; kind: "review"; risk: RiskLevel }
+  | { id: string; role: "bree"; kind: "review"; risk: RiskLevel; units: number; token: string }
   | { id: string; role: "bree"; kind: "signed"; risk: RiskLevel; digest: string };
 
-type Phase = "idle" | "amount" | "review";
+type Phase = "idle" | "review";
 
+/** The plan on screen, if any. The conversation itself is the model's job. */
 interface Flow {
   risk: RiskLevel | null;
   phase: Phase;
   allocations: LegAllocation[];
   reviewId: string | null;
+}
+
+const EMPTY_FLOW: Flow = { risk: null, phase: "idle", allocations: [], reviewId: null };
+
+interface ChatResponse {
+  reply?: string;
+  plan?: { risk: RiskLevel; units: number; snapshotId: string };
 }
 
 let counter = 0;
@@ -45,8 +51,9 @@ async function fetchRoutes(): Promise<RouteSnapshot> {
 function historyText(m: Message): { role: "user" | "bree"; text: string } | null {
   if (m.role === "user") return { role: "user", text: m.text };
   if (m.kind === "text") return { role: "bree", text: m.text };
-  if (m.kind === "route") return { role: "bree", text: `Showed the ${m.risk} risk route.` };
-  if (m.kind === "review") return { role: "bree", text: `Showed the ${m.risk} risk plan for review.` };
+  if (m.kind === "review") {
+    return { role: "bree", text: `(Showed the plan: ${m.risk} risk route, ${formatUnits(m.units)} ${m.token}. They can edit the amounts and sign it.)` };
+  }
   return { role: "bree", text: `The ${m.risk} risk route was signed.` };
 }
 
@@ -54,75 +61,52 @@ export default function Home() {
   const { data: snapshot, refetch } = useQuery({ queryKey: ["routes"], queryFn: fetchRoutes, refetchInterval: 5 * 60_000 });
   const [screen, setScreen] = useState<"home" | "chat">("home");
   const [messages, setMessages] = useState<Message[]>([]);
-  const [flow, setFlow] = useState<Flow>({ risk: null, phase: "idle", allocations: [], reviewId: null });
+  const [flow, setFlow] = useState<Flow>(EMPTY_FLOW);
   const [thinking, setThinking] = useState(false);
-  const endRef = useRef<HTMLDivElement | null>(null);
+  const threadRef = useRef<HTMLDivElement | null>(null);
 
+  // Keep the newest message in view inside the thread (the page itself never scrolls).
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    const el = threadRef.current;
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, [messages, thinking]);
 
   const push = (...items: Message[]) => setMessages((prev) => [...prev, ...items]);
   const say = (text: string, tone?: "error") => push({ id: nextId(), role: "bree", kind: "text", text, tone });
 
+  /** Opens the plan the model asked for. The split and every number come from code. */
   const showReview = (risk: RiskLevel, units: number, snap: RouteSnapshot) => {
     const route = snap.baskets[risk];
-    if (!route) return say("That route isn't available right now. Try another card.");
-    if (units < MIN_LEG_UNITS * route.legs.length) {
-      return say(`Put in at least ${route.legs.length} ${route.startAsset} so each position gets 1 ${route.startAsset} or more.`);
-    }
+    if (!route || units < MIN_LEG_UNITS * route.legs.length) return;
     const reviewId = nextId();
     setFlow({ risk, phase: "review", allocations: splitProRata(route.legs, units), reviewId });
-    push({ id: reviewId, role: "bree", kind: "review", risk });
+    push({ id: reviewId, role: "bree", kind: "review", risk, units, token: route.startAsset });
   };
 
-  const pickRoute = (risk: RiskLevel, prompt: string, units: number | null = null) => {
+  const send = async (text: string) => {
     if (!snapshot) return;
     setScreen("chat");
-    push({ id: nextId(), role: "user", text: prompt }, { id: nextId(), role: "bree", kind: "route", risk, askAmount: units === null });
-    if (units !== null) {
-      showReview(risk, units, snapshot);
-    } else {
-      setFlow({ risk, phase: "amount", allocations: [], reviewId: null });
-    }
-  };
-
-  const ask = async (history: Message[]) => {
+    const userMessage: Message = { id: nextId(), role: "user", text };
+    push(userMessage);
     setThinking(true);
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          messages: history.map(historyText).filter(Boolean).slice(-12),
-          focus: flow.risk,
-        }),
+        body: JSON.stringify({ messages: [...messages, userMessage].map(historyText).filter(Boolean).slice(-12), focus: flow.risk }),
       });
-      const data = (await res.json().catch(() => ({}))) as { reply?: string };
+      const data = (await res.json().catch(() => ({}))) as ChatResponse;
       say(data.reply ?? "I lost my train of thought. Try that again?");
+      if (data.plan) {
+        // The model's plan was checked on the server; split it on the same snapshot.
+        const snap = data.plan.snapshotId === snapshot.id ? snapshot : ((await refetch()).data ?? snapshot);
+        showReview(data.plan.risk, data.plan.units, snap);
+      }
     } catch {
       say("I couldn't reach my brain just now. Try again in a moment.", "error");
     } finally {
       setThinking(false);
     }
-  };
-
-  const send = (text: string) => {
-    if (!snapshot) return;
-    setScreen("chat");
-    const intent = readIntent(text, flow.phase === "amount");
-    if (intent.kind === "pick") {
-      const route = snapshot.baskets[intent.risk];
-      if (!route) {
-        push({ id: nextId(), role: "user", text });
-        return say("That route isn't available right now. Try another card.");
-      }
-      return pickRoute(intent.risk, text, intent.units);
-    }
-    const userMessage: Message = { id: nextId(), role: "user", text };
-    push(userMessage);
-    if (intent.kind === "amount" && flow.risk) return showReview(flow.risk, intent.units, snapshot);
-    void ask([...messages, userMessage]);
   };
 
   const onStale = async (risk: RiskLevel) => {
@@ -137,14 +121,13 @@ export default function Home() {
   const goHome = () => setScreen("home");
 
   return (
-    <div className="page">
-      <nav className="nav">
+    <div className="app">
+      <header className="nav">
         <button type="button" className="brand" onClick={goHome} aria-label="Bree home">
-          <BreeMark />
-          <span>bree</span>
+          <Wordmark />
         </button>
         <WalletButton />
-      </nav>
+      </header>
 
       {screen === "home" ? (
         <main className="home">
@@ -160,164 +143,80 @@ export default function Home() {
                 key={risk}
                 risk={risk}
                 route={snapshot?.baskets[risk] ?? null}
-                onPick={(r) => pickRoute(r, `I want the ${BASKET_STYLE[r].label.toLowerCase()} route`)}
+                onPick={(r) => void send(`I want the ${BASKET_STYLE[r].label.toLowerCase()} route`)}
               />
             ))}
           </div>
           <div className="home-composer">
-            <Composer id="ask-home" onSend={send} />
+            <Composer id="ask-home" onSend={(t) => void send(t)} />
           </div>
-          <div className="chips">
-            {suggestedPrompts(snapshot?.baskets.low?.startAsset ?? null).map((prompt) => (
-              <button key={prompt} type="button" className="chip glass" onClick={() => send(prompt)}>
-                {prompt}
-              </button>
-            ))}
-          </div>
-          <SnapshotLine snapshot={snapshot} />
         </main>
       ) : (
         <main className="chat">
-          <button type="button" className="back" onClick={goHome}>
-            <ArrowLeft width={16} height={16} strokeWidth={1.8} />
-            All routes
-          </button>
-          <div className="thread" aria-live="polite">
-            {messages.map((m) =>
-              m.role === "user" ? (
-                <div key={m.id} className="bubble user rise">
-                  {m.text}
-                </div>
-              ) : (
-                <BreeBubble key={m.id}>
-                  {m.kind === "text" ? (
-                    <p className={m.tone === "error" ? "error" : undefined}>{m.text}</p>
-                  ) : m.kind === "route" && snapshot?.baskets[m.risk] ? (
-                    <RouteMessage risk={m.risk} snapshot={snapshot} askAmount={m.askAmount} />
-                  ) : m.kind === "review" && snapshot?.baskets[m.risk] ? (
-                    m.id === flow.reviewId ? (
-                      <ReviewCard
-                        risk={m.risk}
-                        route={snapshot.baskets[m.risk]!}
-                        snapshotId={snapshot.id}
-                        sample={snapshot.sample}
-                        allocations={flow.allocations}
-                        active={flow.phase === "review"}
-                        onEdit={(legId, units) => setFlow((f) => ({ ...f, allocations: editAllocation(f.allocations, legId, units) }))}
-                        onSigned={(digest) => {
-                          setFlow({ risk: m.risk, phase: "idle", allocations: flow.allocations, reviewId: m.id });
-                          push({ id: nextId(), role: "bree", kind: "signed", risk: m.risk, digest });
-                        }}
-                        onFailed={(error: SignError) => (error.stale ? void onStale(m.risk) : say(error.message, "error"))}
-                      />
+          <div className="chat-top">
+            <button type="button" className="back" onClick={goHome}>
+              <ArrowLeft width={16} height={16} strokeWidth={1.8} />
+              All routes
+            </button>
+          </div>
+          <div className="thread" ref={threadRef} aria-live="polite">
+            <div className="thread-inner">
+              {messages.map((m) =>
+                m.role === "user" ? (
+                  <div key={m.id} className="bubble user rise">
+                    {m.text}
+                  </div>
+                ) : (
+                  <div key={m.id} className={`bubble bree glass rise${m.kind === "review" ? " wide" : ""}`}>
+                    {m.kind === "text" ? (
+                      <RichText text={m.text} className={m.tone === "error" ? "error" : undefined} />
+                    ) : m.kind === "review" && snapshot?.baskets[m.risk] ? (
+                      m.id === flow.reviewId ? (
+                        <ReviewCard
+                          risk={m.risk}
+                          route={snapshot.baskets[m.risk]!}
+                          snapshotId={snapshot.id}
+                          sample={snapshot.sample}
+                          allocations={flow.allocations}
+                          active={flow.phase === "review"}
+                          onEdit={(legId, units) => setFlow((f) => ({ ...f, allocations: editAllocation(f.allocations, legId, units) }))}
+                          onSigned={(digest) => {
+                            setFlow((f) => ({ ...f, phase: "idle" }));
+                            push({ id: nextId(), role: "bree", kind: "signed", risk: m.risk, digest });
+                          }}
+                          onFailed={(error: SignError) => (error.stale ? void onStale(m.risk) : say(error.message, "error"))}
+                        />
+                      ) : (
+                        <p className="muted">This plan was replaced by a newer one below.</p>
+                      )
+                    ) : m.kind === "signed" ? (
+                      <p className="signed">
+                        <Check width={18} height={18} strokeWidth={1.8} className="ok" />
+                        <span>
+                          Signed. Your {BASKET_STYLE[m.risk].label.toLowerCase()} route is live.{" "}
+                          <a href={`https://suiscan.xyz/mainnet/tx/${m.digest}`} target="_blank" rel="noreferrer">
+                            See the transaction <OpenNewWindow width={13} height={13} strokeWidth={1.8} />
+                          </a>
+                        </span>
+                      </p>
                     ) : (
-                      <p className="muted">This plan was replaced by a newer one below.</p>
-                    )
-                  ) : m.kind === "signed" ? (
-                    <p className="signed">
-                      <Check width={18} height={18} strokeWidth={1.8} className="ok" />
-                      <span>
-                        Signed. Your {BASKET_STYLE[m.risk].label.toLowerCase()} route is live.{" "}
-                        <a href={`https://suiscan.xyz/mainnet/tx/${m.digest}`} target="_blank" rel="noreferrer">
-                          See the transaction <OpenNewWindow width={13} height={13} strokeWidth={1.8} />
-                        </a>
-                      </span>
-                    </p>
-                  ) : (
-                    <p className="muted">That route isn&apos;t in the latest update.</p>
-                  )}
-                </BreeBubble>
-              ),
-            )}
-            {thinking ? (
-              <BreeBubble>
-                <p className="muted typing">Bree is thinking...</p>
-              </BreeBubble>
-            ) : null}
-            <div ref={endRef} />
+                      <p className="muted">That route isn&apos;t in the latest update.</p>
+                    )}
+                  </div>
+                ),
+              )}
+              {thinking ? <Thinking /> : null}
+            </div>
           </div>
           <div className="chat-composer">
             <Composer
               id="ask-chat"
-              rows={1}
               busy={thinking}
-              onSend={send}
-              placeholder={
-                flow.phase === "amount" && flow.risk && snapshot?.baskets[flow.risk]
-                  ? `Amount in ${snapshot.baskets[flow.risk]!.startAsset}, like 500`
-                  : "Ask Bree anything..."
-              }
+              onSend={(t) => void send(t)}
             />
           </div>
         </main>
       )}
     </div>
-  );
-}
-
-function BreeBubble({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="bree-row rise">
-      <BreeMark size={30} />
-      <div className="bubble bree glass">{children}</div>
-    </div>
-  );
-}
-
-function RouteMessage({ risk, snapshot, askAmount }: { risk: RiskLevel; snapshot: RouteSnapshot; askAmount: boolean }) {
-  const askAmountText = askAmountFor;
-  const route = snapshot.baskets[risk]!;
-  const style = BASKET_STYLE[risk];
-  const steps = route.legs.flatMap((leg) => leg.steps.map((step, i) => ({ key: `${leg.id}-${i}`, step })));
-  return (
-    <>
-      <p>{routeIntro(risk, route)}</p>
-      <p className="start-line">
-        You put in <TokenIcon symbol={route.startAsset} size={18} /> <strong>{route.startAsset}</strong>, and it moves through every step
-        below in one transaction:
-      </p>
-      <ol className="steps">
-        {steps.map(({ key, step }, index) => {
-            const p = protocolById(step.protocolId);
-            return (
-              <li key={key} className="step">
-                <span className="step-n mono">{index + 1}</span>
-                <ProtocolLogo id={p.id} size={24} />
-                <span className="step-text">
-                  <strong>{p.name}</strong>
-                  <span className="muted">
-                    {"  ·  "}
-                    {step.kind === "supply" ? "Supply" : "Borrow"}{" "}
-                    <span className="asset">
-                      <TokenIcon symbol={step.asset} size={16} />
-                      {step.asset}
-                    </span>
-                  </span>
-                </span>
-              </li>
-            );
-          })}
-      </ol>
-      <p>
-        You&apos;d earn about <strong className="mono">{formatPct(route.apy)}</strong> a year, and the chance of being liquidated is
-        about{" "}
-        <strong className="mono" style={{ color: style.ink }}>
-          {formatRisk(route.liqRisk)}
-        </strong>{" "}
-        over {snapshot.horizonDays} days.
-      </p>
-      <p className="muted">{routeQuip(risk)}</p>
-      {askAmount ? <p>{askAmountText(route.startAsset)}</p> : null}
-      <SnapshotLine snapshot={snapshot} />
-    </>
-  );
-}
-
-function SnapshotLine({ snapshot }: { snapshot: RouteSnapshot | undefined }) {
-  if (!snapshot) return <p className="meta">Loading the latest routes...</p>;
-  return (
-    <p className="meta">
-      From the {formatTime(snapshot.generatedAt)} update{snapshot.sample ? " · Sample data" : ""}
-    </p>
   );
 }

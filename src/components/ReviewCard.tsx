@@ -1,6 +1,5 @@
 "use client";
 
-import { ConnectModal, useCurrentAccount, useSignTransaction } from "@mysten/dapp-kit";
 import { Check, KeyPlus, NavArrowDown, WarningTriangle } from "iconoir-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -18,6 +17,7 @@ import { protocolById } from "@/lib/protocols";
 import type { BasketRoute, RiskLevel } from "@/lib/types";
 import { BarSpinner } from "./BarSpinner";
 import { EditableAmount } from "./EditableAmount";
+import { useBreeWallet } from "./wallet/context";
 import { ProtocolLogo, TokenIcon } from "./ProtocolLogo";
 
 export class SignError extends Error {
@@ -78,8 +78,7 @@ export function ReviewCard({
   onSigned: (digest: string) => void;
   onFailed: (error: SignError) => void;
 }) {
-  const account = useCurrentAccount();
-  const { mutateAsync: signTransaction } = useSignTransaction();
+  const wallet = useBreeWallet();
   const [step, setStep] = useState<SignStep>("idle");
   const [simulated, setSimulated] = useState<Simulated | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -93,7 +92,7 @@ export function ReviewCard({
   const numberOf = new Map(review.map((s, i) => [`${s.legId}-${s.stepIndex}`, i + 1]));
   const dust = allocations.some((a) => a.units > 0 && a.units < MIN_LEG_UNITS);
 
-  const sender = account?.address ?? null;
+  const sender = wallet.address;
   const canSimulate = active && !sample && sender !== null && total > 0 && !dust && step === "idle";
   const planKey = useMemo(
     () => JSON.stringify({ snapshotId, risk, allocations, sender, attempt }),
@@ -166,7 +165,7 @@ export function ReviewCard({
     if (!current || !current.ok) return;
     try {
       setStep("signing");
-      const signed = await signTransaction({ transaction: current.bytes });
+      const signed = await wallet.signTransaction(current.bytes);
       setStep("submitting");
       const sent = await fetch("/api/execute", {
         method: "POST",
@@ -292,7 +291,9 @@ export function ReviewCard({
           ) : dust ? (
             <p className="muted small">Each amount needs to be at least 1 {token}, or 0 to skip it.</p>
           ) : !sender ? (
-            <ConnectModal trigger={<button type="button" className="sign-button">Connect wallet to test and sign</button>} />
+            <button type="button" className="sign-button" onClick={wallet.connect} disabled={!wallet.configured || !wallet.ready}>
+              {wallet.configured ? "Connect wallet to test and sign" : "Wallet connection isn't set up yet"}
+            </button>
           ) : (
             <>
               <div className="sim-status" aria-live="polite">

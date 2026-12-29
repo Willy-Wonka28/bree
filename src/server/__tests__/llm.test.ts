@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { allowedPercents, chatReply, fallbackReply, inventedPercents, routesToolResult } from "@/server/llm";
+import { allowedPercents, chatReply, checkPlanArgs, fallbackReply, inventedPercents, routesToolResult } from "@/server/llm";
 import { sampleSnapshot } from "@/server/sample";
 
 const snapshot = sampleSnapshot();
 
-function fakeFetch(reply: string, status = 200) {
+function fakeFetch(reply: string, status = 200, toolArgs?: Record<string, unknown>) {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   const impl = (async (url: string, init: RequestInit) => {
     calls.push({ url, body: JSON.parse(String(init.body)) });
-    return new Response(JSON.stringify({ choices: [{ message: { content: reply } }] }), { status });
+    const message = {
+      content: reply,
+      ...(toolArgs ? { tool_calls: [{ id: "c1", type: "function", function: { name: "show_plan", arguments: JSON.stringify(toolArgs) } }] } : {}),
+    };
+    return new Response(JSON.stringify({ choices: [{ message }] }), { status });
   }) as unknown as typeof fetch;
   return { impl, calls };
 }
@@ -28,7 +32,10 @@ describe("chatReply", () => {
     const body = calls[0].body as { messages: Array<{ role: string; tool_calls?: unknown }>; tool_choice: string; provider: unknown };
     expect(body.messages.at(-2)?.tool_calls).toBeTruthy();
     expect(body.messages.at(-1)?.role).toBe("tool");
-    expect(body.tool_choice).toBe("none");
+    // The model may call show_plan when it has a route and an amount, or just talk.
+    expect(body.tool_choice).toBe("auto");
+    const tools = (body as unknown as { tools: Array<{ function: { name: string } }> }).tools.map((t) => t.function.name);
+    expect(tools).toEqual(["get_routes", "show_plan"]);
     expect(body.provider).toEqual({ require_parameters: true });
     // Sending this with require_parameters makes OpenRouter return 404 for Nemotron.
     expect("parallel_tool_calls" in body).toBe(false);
@@ -50,6 +57,46 @@ describe("chatReply", () => {
     const { impl } = fakeFetch("Sure thing \u{1F680} \u2014 here it is");
     const out = await chatReply([{ role: "user", text: "hi" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
     expect(out.reply).toBe("Sure thing, here it is");
+  });
+});
+
+describe("show_plan", () => {
+  const low = snapshot.baskets.low!;
+
+  it("turns a clear route and amount into a checked plan, with the model's line above it", async () => {
+    const { impl } = fakeFetch("Here's exactly how your 300 USDC will move.", 200, { risk: "low", amount: 300, token: low.startAsset });
+    const out = await chatReply([{ role: "user", text: "low, 300" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
+    expect(out.plan).toEqual({ risk: "low", units: 300_00 });
+    expect(out.reply).toBe("Here's exactly how your 300 USDC will move.");
+  });
+
+  it("writes its own line when the model gives none", async () => {
+    const { impl } = fakeFetch("", 200, { risk: "low", amount: 250.5, token: low.startAsset });
+    const out = await chatReply([{ role: "user", text: "250.5 in low" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
+    expect(out.plan).toEqual({ risk: "low", units: 250_50 });
+    expect(out.reply).toMatch(/250.5 USDC will move/);
+  });
+
+  it("keeps the plan but drops a lead line that invents a number", async () => {
+    const { impl } = fakeFetch("Locked in at 73.4% forever.", 200, { risk: "low", amount: 300, token: low.startAsset });
+    const out = await chatReply([{ role: "user", text: "low 300" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
+    expect(out.plan).toBeTruthy();
+    expect(out.reply).not.toMatch(/73.4/);
+  });
+
+  it("asks instead of building when the arguments don't hold up", () => {
+    expect(checkPlanArgs({ risk: "extreme", amount: 300, token: "USDC" }, snapshot)).toHaveProperty("problem");
+    expect(checkPlanArgs({ risk: "low", amount: 0, token: low.startAsset }, snapshot)).toHaveProperty("problem");
+    expect(checkPlanArgs({ risk: "low", amount: 0.5, token: low.startAsset }, snapshot)).toHaveProperty("problem");
+    expect(checkPlanArgs({ risk: "low", amount: 1e12, token: low.startAsset }, snapshot)).toHaveProperty("problem");
+    const wrongToken = checkPlanArgs({ risk: "low", amount: 300, token: "SUI" }, snapshot);
+    expect(wrongToken).toEqual({ problem: `The low risk route starts from ${low.startAsset}. How much ${low.startAsset} do you want to put in?` });
+  });
+
+  it("never builds a plan from text alone", async () => {
+    const { impl } = fakeFetch("Low risk it is. How much USDC are you putting in?");
+    const out = await chatReply([{ role: "user", text: "I want the low risk" }], snapshot, null, { apiKey: "k", fetchImpl: impl });
+    expect(out.plan).toBeUndefined();
   });
 });
 

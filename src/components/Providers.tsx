@@ -1,17 +1,11 @@
 "use client";
 
-import { SuiClientProvider, WalletProvider } from "@mysten/dapp-kit";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
+import { DynamicWallet } from "./wallet/DynamicWallet";
+import { NO_WALLET, WalletContext } from "./wallet/context";
 
-/**
- * dapp-kit 1.x wants a JSON-RPC client in context. Bree never reads chain
- * data through it (JSON-RPC is retired on mainnet): the wallet only signs,
- * and the server builds and executes over gRPC.
- */
-const networks = {
-  mainnet: { url: "https://fullnode.mainnet.sui.io:443", network: "mainnet" as const },
-};
+const DYNAMIC_ENVIRONMENT_ID = process.env.NEXT_PUBLIC_DYNAMIC_ENVIRONMENT_ID?.trim() ?? "";
 
 export function Providers({ children }: { children: ReactNode }) {
   const [queryClient] = useState(
@@ -19,11 +13,12 @@ export function Providers({ children }: { children: ReactNode }) {
   );
   return (
     <QueryClientProvider client={queryClient}>
-      <SuiClientProvider networks={networks} defaultNetwork="mainnet">
-        <WalletProvider autoConnect slushWallet={{ name: "Bree" }}>
-          {children}
-        </WalletProvider>
-      </SuiClientProvider>
+      {DYNAMIC_ENVIRONMENT_ID ? (
+        <DynamicWallet environmentId={DYNAMIC_ENVIRONMENT_ID}>{children}</DynamicWallet>
+      ) : (
+        // Without a Dynamic environment the site still works; the wallet button explains why it's off.
+        <WalletContext.Provider value={NO_WALLET}>{children}</WalletContext.Provider>
+      )}
     </QueryClientProvider>
   );
 }

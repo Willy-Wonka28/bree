@@ -23,6 +23,7 @@ export async function POST(request: Request) {
   if (!messages) return Response.json({ error: "Bad request." }, { status: 400 });
   const focus = RISK_LEVELS.includes(body?.focus as RiskLevel) ? (body?.focus as RiskLevel) : null;
   const snapshot = await readSnapshot();
-  const { reply, source } = await chatReply(messages, snapshot, focus);
-  return Response.json({ reply, source });
+  // The page splits a plan on this snapshot; /api/ptb checks everything again before building.
+  const { reply, source, plan } = await chatReply(messages, snapshot, focus);
+  return Response.json({ reply, source, ...(plan ? { plan: { ...plan, snapshotId: snapshot.id } } : {}) });
 }
