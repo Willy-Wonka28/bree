@@ -168,11 +168,3 @@ describe("number guard", () => {
     expect(Object.keys(result.routes)).toEqual(["low", "mid", "high"]);
   });
 });
-
-describe("modelLabel", () => {
-  it("turns an OpenRouter id into a short name for the line under a reply", async () => {
-    const { modelLabel } = await import("@/server/llm");
-    expect(modelLabel("nvidia/nemotron-3.5-lightning:free")).toBe("Nemotron 3.5 Lightning");
-    expect(modelLabel("plain")).toBe("Plain");
-  });
-});

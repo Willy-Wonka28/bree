@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Check, Copy, OpenNewWindow } from "iconoir-react";
+import { ArrowLeft, Check, OpenNewWindow } from "iconoir-react";
 import { useEffect, useRef, useState } from "react";
 import { Composer } from "@/components/Composer";
 import { ReviewCard, type SignError } from "@/components/ReviewCard";
@@ -18,16 +18,9 @@ import { RISK_LEVELS, type RiskLevel, type RouteSnapshot } from "@/lib/types";
 
 type Message =
   | { id: string; role: "user"; text: string }
-  | { id: string; role: "bree"; kind: "text"; text: string; tone?: "error"; meta?: ReplyMeta }
+  | { id: string; role: "bree"; kind: "text"; text: string; tone?: "error" }
   | { id: string; role: "bree"; kind: "review"; risk: RiskLevel; units: number; token: string }
   | { id: string; role: "bree"; kind: "signed"; risk: RiskLevel; digest: string };
-
-/** The small line under a reply: how long it took and who wrote it. */
-interface ReplyMeta {
-  ms: number;
-  /** The model's name, or null when the answer was written by code from the data. */
-  model: string | null;
-}
 
 type Phase = "idle" | "review";
 
@@ -43,7 +36,6 @@ const EMPTY_FLOW: Flow = { risk: null, phase: "idle", allocations: [], reviewId:
 
 interface ChatResponse {
   reply?: string;
-  model?: string | null;
   plan?: { risk: RiskLevel; units: number; snapshotId: string };
 }
 
@@ -66,28 +58,6 @@ function historyText(m: Message): { role: "user" | "bree"; text: string } | null
   return { role: "bree", text: `The ${m.risk} risk route was signed.` };
 }
 
-/** "1.4s · Nemotron 3.5 Lightning · copy" under a reply, small and muted. */
-function ReplyMetaLine({ meta, text }: { meta: ReplyMeta; text: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = () => {
-    void navigator.clipboard?.writeText(text).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
-    });
-  };
-  return (
-    <div className="reply-meta">
-      <span>{(meta.ms / 1000).toFixed(1)}s</span>
-      <span aria-hidden="true">·</span>
-      <span>{meta.model ?? "Answered from the data"}</span>
-      <span aria-hidden="true">·</span>
-      <button type="button" className="meta-btn" onClick={copy} aria-label="Copy reply">
-        {copied ? <Check width={13} height={13} strokeWidth={1.8} /> : <Copy width={13} height={13} strokeWidth={1.8} />}
-      </button>
-    </div>
-  );
-}
-
 export default function Home() {
   const { data: snapshot, refetch } = useQuery({ queryKey: ["routes"], queryFn: fetchRoutes, refetchInterval: 5 * 60_000 });
   const liveRisks = RISK_LEVELS.filter((risk) => snapshot?.baskets[risk]);
@@ -104,7 +74,7 @@ export default function Home() {
   }, [messages, thinking]);
 
   const push = (...items: Message[]) => setMessages((prev) => [...prev, ...items]);
-  const say = (text: string, tone?: "error", meta?: ReplyMeta) => push({ id: nextId(), role: "bree", kind: "text", text, tone, meta });
+  const say = (text: string, tone?: "error") => push({ id: nextId(), role: "bree", kind: "text", text, tone });
 
   /** Opens the plan the model asked for. The split and every number come from code. */
   const showReview = (risk: RiskLevel, units: number, snap: RouteSnapshot) => {
@@ -121,7 +91,6 @@ export default function Home() {
     const userMessage: Message = { id: nextId(), role: "user", text };
     push(userMessage);
     setThinking(true);
-    const started = performance.now();
     try {
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -129,7 +98,7 @@ export default function Home() {
         body: JSON.stringify({ messages: [...messages, userMessage].map(historyText).filter(Boolean).slice(-12), focus: flow.risk }),
       });
       const data = (await res.json().catch(() => ({}))) as ChatResponse;
-      say(data.reply ?? "I lost my train of thought. Try that again?", undefined, { ms: performance.now() - started, model: data.model ?? null });
+      say(data.reply ?? "I lost my train of thought. Try that again?");
       if (data.plan) {
         // The model's plan was checked on the server; split it on the same snapshot.
         const snap = data.plan.snapshotId === snapshot.id ? snapshot : ((await refetch()).data ?? snapshot);

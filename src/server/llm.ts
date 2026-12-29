@@ -38,16 +38,6 @@ export interface ChatMessage {
   text: string;
 }
 
-/** "nvidia/nemotron-3.5-lightning:free" -> "Nemotron 3.5 Lightning", for the meta line under a reply. */
-export function modelLabel(model: string): string {
-  const name = (model.split("/").pop() ?? model).replace(/:.*$/, "");
-  return name
-    .split(/[-_]/)
-    .filter(Boolean)
-    .map((w) => (/^\d/.test(w) ? w : w[0].toUpperCase() + w.slice(1)))
-    .join(" ");
-}
-
 export const SYSTEM_PROMPT = `You are Bree, a yield guide for Sui. You live on a page that shows up to three routes: low, mid and high risk (only the ones get_routes returns exist right now; if stillScanning is true there are none yet, so say Bree is still scanning for yield opportunities). Each route starts from one token the user puts in (its "youPutIn", like USDC or SUI) and splits it across a few positions on Sui lending protocols.
 
 Personality: light, cheeky, quick. Think a friendly Grok: a dry joke when it fits, never at the user's expense. Plain words, normal sentence case. No emojis. No dashes as punctuation.
