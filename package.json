@@ -33,6 +33,7 @@
     "haedal-lending-vault": "^1.0.7",
     "iconoir-react": "^7.12.2",
     "next": "16.5.3",
+    "posthog-js": "^1.467.18",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

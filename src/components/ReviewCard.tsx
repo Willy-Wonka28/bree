@@ -1,6 +1,7 @@
 "use client";
 
 import { Check, KeyPlus, NavArrowDown, WarningTriangle } from "iconoir-react";
+import posthog from "posthog-js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   blendedApy,
@@ -163,6 +164,7 @@ export function ReviewCard({
 
   const sign = async () => {
     if (!current || !current.ok) return;
+    posthog.capture("sign_button_clicked", { risk, token, total_units: total });
     try {
       setStep("signing");
       const signed = await wallet.signTransaction(current.bytes);
@@ -291,7 +293,15 @@ export function ReviewCard({
           ) : dust ? (
             <p className="muted small">Each amount needs to be at least 1 {token}, or 0 to skip it.</p>
           ) : !sender ? (
-            <button type="button" className="sign-button" onClick={wallet.connect} disabled={!wallet.configured || !wallet.ready}>
+            <button
+              type="button"
+              className="sign-button"
+              onClick={() => {
+                posthog.capture("connect_wallet_button_clicked", { risk, token, total_units: total });
+                wallet.connect();
+              }}
+              disabled={!wallet.configured || !wallet.ready}
+            >
               {wallet.configured ? "Connect wallet to test and sign" : "Wallet connection isn't set up yet"}
             </button>
           ) : (
