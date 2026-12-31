@@ -9,10 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="http://usebree.vercel.app/">Website</a> ·
-  <a href="#what-bree-does">What Bree does</a> ·
-  <a href="#next">Next</a> ·
-  <a href="#license">License</a>
+  <a href="http://usebree.vercel.app/">Website</a>
 </p>
 
 ---
@@ -23,11 +20,11 @@ Pick a risk level: low, mid or high. Bree shows the best route across Sui lendin
 
 Choose how much to put in. Bree splits it across the route's positions in proportion to each one's return. You can change any amount. Then your wallet signs once.
 
-## Contents
+## Why Sui
 
-- [What Bree does](#what-bree-does)
-- [Next](#next)
-- [License](#license)
+- **Atomic transactions.** A whole route can be composed and executed in one transaction, so the user never ends up halfway through a position.
+- **Insanely cheap gas.** Rebalancing across several protocols costs a fraction of a cent, which makes multi-step routes practical.
+- **A real problem to solve.** Sui's yield landscape is fragmented across lending and vault protocols, and Bree puts the best route in one place.
 
 ## What Bree does
 
@@ -38,7 +35,7 @@ Choose how much to put in. Bree splits it across the route's positions in propor
 - **Chat.** Bree follows the conversation, helps you pick a route and amount, and opens the plan when both are clear.
 - **Activity and Cash out.** The Activity tab lists routes your wallet opened with Bree. Cash out takes back only Bree's share(+the interest accrued) and unwinds the route in reverse.
 
-## Next
+## Roadmap
 
 - A plugin so other AI apps and personal AI agents can use Bree's routes and build the transaction.
 - A Telegram bot.
