@@ -9,7 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="http://usebree.vercel.app/">Website</a>
+  <a href="http://usebree.vercel.app/">Website</a> ·
+  <a href="https://x.com/willy_wonka_28/status/2138659987643838827">Video Demo</a>
 </p>
 
 ---
