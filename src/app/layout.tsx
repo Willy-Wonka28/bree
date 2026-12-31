@@ -7,9 +7,34 @@ import "./globals.css";
 const geist = Geist({ variable: "--font-geist", subsets: ["latin"], weight: ["400", "500", "600", "700"], display: "swap" });
 const grotesk = Space_Grotesk({ variable: "--font-grotesk", subsets: ["latin"], weight: ["500", "600", "700"], display: "swap" });
 
+const title = "Bree | The best yield on Sui, in one tap";
+const description = "Pick how much risk you want. Bree finds the best yield across Sui, shows you every move, and you sign once.";
+
 export const metadata: Metadata = {
-  title: "Bree | The best yield on Sui, in one tap",
-  description: "Pick how much risk you want. Bree finds the best yield across Sui, shows you every move, and you sign once.",
+  metadataBase: new URL("https://usebree.vercel.app"),
+  title,
+  description,
+  openGraph: {
+    title,
+    description,
+    url: "/",
+    siteName: "Bree",
+    type: "website",
+    images: [
+      {
+        url: "/banner.png",
+        width: 1915,
+        height: 823,
+        alt: "Bree — the best yield on Sui, in one tap",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title,
+    description,
+    images: ["/banner.png"],
+  },
   icons: {
     icon: [
       { url: "/favicon-32x32.png", sizes: "32x32", type: "image/png" },
